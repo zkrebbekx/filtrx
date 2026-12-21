@@ -10,6 +10,7 @@ package main
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -22,39 +23,50 @@ import (
 //go:embed schema.sql
 var schema string
 
+// localDSN is the database of the docker compose demo (see compose.yaml).
+const localDSN = "postgres://filtrx:filtrx@localhost:5432/filtrx?sslmode=disable" //nolint:gosec // G101: the demo database's public password.
+
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://filtrx:filtrx@localhost:5432/filtrx?sslmode=disable"
+		dsn = localDSN
 	}
 
-	db := mustConnect(dsn)
+	db, err := connect(dsn)
+	if err != nil {
+		return err
+	}
 	defer func() { _ = db.Close() }()
 
 	if _, err := db.Exec(schema); err != nil {
-		log.Fatalf("apply schema: %v", err)
+		return fmt.Errorf("apply schema: %w", err)
 	}
 	log.Println("schema applied and seeded")
 
-	srv := &Server{store: &Store{db: db}}
-	addr := ":8080"
-	log.Printf("filtrx examples listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, srv.routes()))
+	s := &Server{store: &Store{db: db}}
+	srv := &http.Server{Addr: ":8080", Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("filtrx examples listening on %s", srv.Addr)
+	return srv.ListenAndServe()
 }
 
-// mustConnect retries briefly so the server can start alongside Postgres under
+// connect retries briefly so the server can start alongside Postgres under
 // docker compose, where the database may not be ready on the first try.
-func mustConnect(dsn string) *sqlx.DB {
+func connect(dsn string) (*sqlx.DB, error) {
 	var lastErr error
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		db, err := sqlx.Connect("postgres", dsn)
 		if err == nil {
-			return db
+			return db, nil
 		}
 		lastErr = err
 		log.Printf("waiting for database (%d/30): %v", i+1, err)
 		time.Sleep(time.Second)
 	}
-	log.Fatalf("connect: %v", lastErr)
-	return nil
+	return nil, fmt.Errorf("connect: %w", lastErr)
 }

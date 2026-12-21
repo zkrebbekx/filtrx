@@ -68,7 +68,7 @@ func TestListConnection(t *testing.T) {
 		db, _ := newMock(t)
 		defer func() { _ = db.Close() }()
 
-		q := From("users").OrderBy("id").Page(PagingParams{First: intp(2)})
+		q := From("users").OrderBy("id").Page(PagingParams{First: new(2)})
 		_, err := ListConnection[user](context.Background(), db, q)
 
 		Convey("When asked for a connection", func() {

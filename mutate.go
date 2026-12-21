@@ -2,8 +2,9 @@ package filtrx
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
@@ -84,7 +85,7 @@ func (q *Query) Update(ctx context.Context, db sqlx.ExecerContext, set map[strin
 	for c := range set {
 		cols = append(cols, c)
 	}
-	sort.Strings(cols)
+	slices.Sort(cols)
 
 	var sb strings.Builder
 	sb.WriteString("UPDATE ")
@@ -117,9 +118,15 @@ func exec(ctx context.Context, db sqlx.ExecerContext, query string, args []any) 
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrQuery, err)
 	}
+	return rowsAffected(res), nil
+}
+
+// rowsAffected returns the affected-row count of res, or 0 for a driver that
+// does not report it.
+func rowsAffected(res sql.Result) int64 {
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, nil
+		return 0
 	}
-	return n, nil
+	return n
 }

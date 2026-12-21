@@ -16,6 +16,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	. "github.com/smartystreets/goconvey/convey"
+
 	"github.com/zkrebbekx/filtrx"
 )
 
@@ -134,7 +135,6 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 	setupSchema(ctx, t, db)
 
 	Convey("Given a products table seeded across two categories", t, func() {
-
 		Convey("When filtering by category equality", func() {
 			var got []product
 			_, err := filtrx.List(ctx, db,

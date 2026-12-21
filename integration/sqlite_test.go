@@ -6,8 +6,9 @@ import (
 	"testing"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/zkrebbekx/filtrx"
 	_ "modernc.org/sqlite"
+
+	"github.com/zkrebbekx/filtrx"
 )
 
 func TestSQLite(t *testing.T) {

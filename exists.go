@@ -1,7 +1,5 @@
 package filtrx
 
-import "reflect"
-
 // Exists is a filter holder for a one-to-many relationship, compiled to a
 // correlated EXISTS subquery rather than a join. Where a Join multiplies the
 // base row once per matching child — fanning the result out and corrupting the
@@ -57,8 +55,6 @@ func (e Exists[T]) existsActive() (active, negate bool) {
 type existsHolder interface {
 	existsActive() (active, negate bool)
 }
-
-var existsHolderT = reflect.TypeOf((*existsHolder)(nil)).Elem()
 
 // exists is a correlated EXISTS leaf: [NOT] EXISTS (SELECT 1 FROM src WHERE on
 // [AND inner]). src and on are verbatim developer-authored SQL; inner is the

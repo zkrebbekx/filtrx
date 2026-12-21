@@ -2,7 +2,6 @@ package filtrx
 
 import (
 	"encoding"
-	"fmt"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -30,11 +29,11 @@ import (
 func Bind(values url.Values, dest any) error {
 	v := reflect.ValueOf(dest)
 	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return fmt.Errorf("filtrx: Bind requires a non-nil pointer to a struct")
+		return bindErrorf("filtrx: Bind requires a non-nil pointer to a struct")
 	}
 	v = v.Elem()
 	if v.Kind() != reflect.Struct {
-		return fmt.Errorf("filtrx: Bind requires a pointer to a struct, got %s", v.Kind())
+		return bindErrorf("filtrx: Bind requires a pointer to a struct, got %s", v.Kind())
 	}
 	t := v.Type()
 	for i := 0; i < t.NumField(); i++ {
@@ -64,13 +63,15 @@ func BindPage(values url.Values) (PagingParams, error) {
 		key string
 		dst **int
 	}{
-		{"first", &p.First}, {"last", &p.Last},
-		{"after", &p.After}, {"before", &p.Before},
+		{"first", &p.First},
+		{"last", &p.Last},
+		{"after", &p.After},
+		{"before", &p.Before},
 	} {
 		if raw, ok := first(values, b.key); ok {
 			n, err := strconv.Atoi(raw)
 			if err != nil {
-				return PagingParams{}, fmt.Errorf("filtrx: bind page %q: %w", b.key, err)
+				return PagingParams{}, bindFailed("bind page", b.key, err)
 			}
 			*b.dst = &n
 		}
@@ -102,7 +103,7 @@ func BindSeek(values url.Values) (SeekParams, error) {
 	if raw, ok := first(values, "size"); ok {
 		n, err := strconv.Atoi(raw)
 		if err != nil {
-			return SeekParams{}, fmt.Errorf("filtrx: bind seek %q: %w", "size", err)
+			return SeekParams{}, bindFailed("bind seek", "size", err)
 		}
 		p.Size = n
 	}
@@ -129,6 +130,8 @@ func bindField(values url.Values, wire string, f reflect.StructField, fv reflect
 		return bindSlice(values, wire, fv, wire)
 	case rolePredicate:
 		return bindHolder(values, wire, fv)
+	case roleNone, roleGroup, roleExists:
+		// Not bound from a query string.
 	}
 	return nil
 }
@@ -179,7 +182,7 @@ func bindSlice(values url.Values, key string, sv reflect.Value, bareAlias string
 	for _, r := range raws {
 		ev := reflect.New(et).Elem()
 		if err := parseScalar(ev, r); err != nil {
-			return fmt.Errorf("filtrx: bind %q: %w", key, err)
+			return bindFailed("bind", key, err)
 		}
 		out = reflect.Append(out, ev)
 	}
@@ -188,12 +191,12 @@ func bindSlice(values url.Values, key string, sv reflect.Value, bareAlias string
 }
 
 func setScalar(optOrPtr reflect.Value, raw, key string) error {
-	s, ok := optOrPtr.Addr().Interface().(stringSetter)
+	s, ok := reflect.TypeAssert[stringSetter](optOrPtr.Addr())
 	if !ok {
-		return fmt.Errorf("filtrx: bind %q: field is not bindable", key)
+		return bindErrorf("filtrx: bind %q: field is not bindable", key)
 	}
 	if err := s.setString(raw); err != nil {
-		return fmt.Errorf("filtrx: bind %q: %w", key, err)
+		return bindFailed("bind", key, err)
 	}
 	return nil
 }
@@ -210,7 +213,7 @@ type stringSetter interface {
 // wire without special-casing. Otherwise the primitive kinds are parsed directly.
 func parseScalar(v reflect.Value, s string) error {
 	if v.CanAddr() {
-		if tu, ok := v.Addr().Interface().(encoding.TextUnmarshaler); ok {
+		if tu, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v.Addr()); ok {
 			return tu.UnmarshalText([]byte(s))
 		}
 	}
@@ -244,7 +247,7 @@ func parseScalar(v reflect.Value, s string) error {
 		}
 		v.SetFloat(fl)
 	default:
-		return fmt.Errorf("filtrx: unsupported bind type %s", v.Type())
+		return bindErrorf("filtrx: unsupported bind type %s", v.Type())
 	}
 	return nil
 }
@@ -289,7 +292,7 @@ func listValues(values url.Values, key string) []string {
 	}
 	var out []string
 	for _, v := range vs {
-		for _, part := range strings.Split(v, ",") {
+		for part := range strings.SplitSeq(v, ",") {
 			if part = strings.TrimSpace(part); part != "" {
 				out = append(out, part)
 			}

@@ -97,73 +97,100 @@ func listKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, de
 // following page, restores natural order for a backward page, and returns one
 // cursor per returned row.
 func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, dest *[]T) (keysetResult, error) {
+	var zero T
+	keyTraversals, err := q.keysetKeys(reflect.TypeOf(zero))
+	if err != nil {
+		return keysetResult{}, err
+	}
+	cond, err := q.seekCond()
+	if err != nil {
+		return keysetResult{}, err
+	}
+	where, whereArgs := Build(cond, q.dialect)
+	query, args := q.buildKeysetSelect(where, whereArgs, q.seek.pagingOrder(q.order), q.seek.size+1)
+	start := len(*dest)
+	keys, err := scanKeyset(ctx, db, query, args, keyTraversals, dest)
+	if err != nil {
+		return keysetResult{}, err
+	}
+	return finishKeyset(ctx, db, q, dest, start, keys)
+}
+
+// keysetKeys validates the keyset request and returns, for each order column,
+// the path of its field in the scan struct rowType, so the column's value can
+// be read back into a cursor. Order columns may be qualified (u.id); the field
+// is matched on the unqualified name.
+func (q *Query) keysetKeys(rowType reflect.Type) ([][]int, error) {
 	if len(q.order) == 0 {
-		return keysetResult{}, fmt.Errorf("%w: keyset pagination requires at least one OrderBy", ErrCompile)
+		return nil, fmt.Errorf("%w: keyset pagination requires at least one OrderBy", ErrCompile)
 	}
 	if q.seek.size <= 0 {
-		return keysetResult{}, fmt.Errorf("%w: Seek size must be positive", ErrCompile)
+		return nil, fmt.Errorf("%w: Seek size must be positive", ErrCompile)
 	}
 	if q.hasRelevanceOrder() {
-		return keysetResult{}, fmt.Errorf("%w: keyset pagination cannot order by relevance", ErrCompile)
+		return nil, fmt.Errorf("%w: keyset pagination cannot order by relevance", ErrCompile)
 	}
-
-	var zero T
-	rowType := reflect.TypeOf(zero)
-
-	// Each order column must map to a field of the scan struct so its value can be
-	// read back into a cursor. Order columns may be qualified (u.id); the field is
-	// matched on the unqualified name.
 	keyCols := make([]string, len(q.order))
 	for i, o := range q.order {
 		keyCols[i] = unqualify(o.col)
 	}
-	keyTraversals := defaultMapper.TraversalsByName(rowType, keyCols)
+	keyTraversals := defaultMapper().TraversalsByName(rowType, keyCols)
 	for i, tr := range keyTraversals {
 		if len(tr) == 0 {
-			return keysetResult{}, fmt.Errorf("%w: keyset order column %q has no matching field on %s", ErrCompile, q.order[i].col, rowType)
+			return nil, fmt.Errorf("%w: keyset order column %q has no matching field on %s", ErrCompile, q.order[i].col, rowType)
 		}
 	}
+	return keyTraversals, nil
+}
 
-	// Seek predicate from the cursor, AND-ed onto the filter (with its soft-delete
-	// scope). The first page has no cursor and selects from the start of the order.
+// seekCond returns the filter (with its soft-delete scope) AND-ed with the seek
+// predicate from the cursor. The first page has no cursor and selects from the
+// start of the order.
+func (q *Query) seekCond() (Cond, error) {
 	base := q.effectiveCond()
-	cond := base
-	if q.seek.cursor != "" {
-		vals, err := decodeCursor(q.seek.cursor)
-		if err != nil {
-			return keysetResult{}, fmt.Errorf("%w: %w", ErrCompile, err)
-		}
-		if len(vals) != len(q.order) {
-			return keysetResult{}, fmt.Errorf("%w: cursor carries %d values but the query orders by %d columns", ErrCompile, len(vals), len(q.order))
-		}
-		cond = And(base, keysetCond(q.order, vals, q.seek.before))
+	if q.seek.cursor == "" {
+		return base, nil
 	}
-	where, whereArgs := Build(cond, q.dialect)
-
-	// A backward page is fetched in reversed order (so the rows nearest the cursor
-	// come first under LIMIT) and flipped back to natural order before returning.
-	order := q.order
-	if q.seek.before {
-		order = make([]orderTerm, len(q.order))
-		for i, o := range q.order {
-			order[i] = orderTerm{col: o.col, desc: !o.desc, nulls: flipNulls(o.nulls)}
-		}
+	vals, err := decodeCursor(q.seek.cursor)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCompile, err)
 	}
+	if len(vals) != len(q.order) {
+		return nil, fmt.Errorf("%w: cursor carries %d values but the query orders by %d columns", ErrCompile, len(vals), len(q.order))
+	}
+	return And(base, keysetCond(q.seek.pagingOrder(q.order), vals)), nil
+}
 
-	query, args := q.buildKeysetSelect(where, whereArgs, order, q.seek.size+1)
+// pagingOrder returns order as the query fetches it. A backward page is
+// fetched in reversed order, so the rows nearest the cursor come first under
+// LIMIT; finishKeyset flips them back to natural order.
+func (s *seekState) pagingOrder(order []orderTerm) []orderTerm {
+	if !s.before {
+		return order
+	}
+	out := make([]orderTerm, len(order))
+	for i, o := range order {
+		out[i] = orderTerm{col: o.col, desc: !o.desc, nulls: flipNulls(o.nulls)}
+	}
+	return out
+}
+
+// scanKeyset runs the seek query, appends each row to dest, and returns the
+// order-key values of each row.
+func scanKeyset[T any](ctx context.Context, db sqlx.QueryerContext, query string, args []any, keyTraversals [][]int, dest *[]T) ([][]any, error) {
 	rows, err := db.QueryxContext(ctx, query, args...)
 	if err != nil {
-		return keysetResult{}, fmt.Errorf("%w: %w", ErrQuery, err)
+		return nil, fmt.Errorf("%w: %w", ErrQuery, err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return keysetResult{}, fmt.Errorf("%w: columns: %w", ErrQuery, err)
+		return nil, fmt.Errorf("%w: columns: %w", ErrQuery, err)
 	}
-	colTraversals := defaultMapper.TraversalsByName(rowType, cols)
+	var zero T
+	colTraversals := defaultMapper().TraversalsByName(reflect.TypeOf(zero), cols)
 
-	start := len(*dest)
 	var keys [][]any
 	for rows.Next() {
 		var (
@@ -179,8 +206,9 @@ func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, des
 				holders[i] = reflectx.FieldByIndexes(rv, tr).Addr().Interface()
 			}
 		}
-		if err := rows.Scan(holders...); err != nil {
-			return keysetResult{}, fmt.Errorf("%w: scan: %w", ErrQuery, err)
+		err = rows.Scan(holders...)
+		if err != nil {
+			return nil, fmt.Errorf("%w: scan: %w", ErrQuery, err)
 		}
 		key := make([]any, len(keyTraversals))
 		for i, tr := range keyTraversals {
@@ -189,10 +217,17 @@ func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, des
 		*dest = append(*dest, row)
 		keys = append(keys, key)
 	}
-	if err := rows.Err(); err != nil {
-		return keysetResult{}, fmt.Errorf("%w: %w", ErrQuery, err)
+	err = rows.Err()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrQuery, err)
 	}
+	return keys, nil
+}
 
+// finishKeyset trims the extra row, restores natural order for a backward
+// page, encodes one cursor per row, and counts the total when asked. The rows
+// of this page are dest[start:], and keys holds their order-key values.
+func finishKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, dest *[]T, start int, keys [][]any) (keysetResult, error) {
 	var res keysetResult
 	// The extra row reveals a further page in the paging direction; drop it.
 	if len(keys) > q.seek.size {
@@ -200,7 +235,6 @@ func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, des
 		*dest = (*dest)[:start+q.seek.size]
 		keys = keys[:q.seek.size]
 	}
-	// Restore natural order for a backward page.
 	if q.seek.before {
 		reverse((*dest)[start:])
 		reverse(keys)
@@ -208,18 +242,18 @@ func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, des
 
 	res.cursors = make([]Cursor, len(keys))
 	for i, k := range keys {
-		c, cerr := encodeCursor(k)
-		if cerr != nil {
-			return keysetResult{}, cerr
+		c, err := encodeCursor(k)
+		if err != nil {
+			return keysetResult{}, err
 		}
 		res.cursors[i] = c
 	}
 
 	if q.seek.total {
 		baseWhere, baseArgs := Build(q.effectiveCond(), q.dialect)
-		n, cerr := count(ctx, db, q, baseWhere, baseArgs)
-		if cerr != nil {
-			return keysetResult{}, cerr
+		n, err := count(ctx, db, q, baseWhere, baseArgs)
+		if err != nil {
+			return keysetResult{}, err
 		}
 		res.total, res.totalSet = n, true
 	}
@@ -229,7 +263,7 @@ func runKeyset[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, des
 // buildKeysetSelect renders the seek query: projection, FROM, optional WHERE, the
 // (possibly reversed) ORDER BY, and a plain LIMIT. There is no OFFSET — that is
 // the point of keyset paging.
-func (q *Query) buildKeysetSelect(where string, whereArgs []any, order []orderTerm, limit int) (string, []any) {
+func (q *Query) buildKeysetSelect(where string, whereArgs []any, order []orderTerm, limit int) (query string, args []any) {
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	q.writeProjection(&sb)
@@ -239,7 +273,7 @@ func (q *Query) buildKeysetSelect(where string, whereArgs []any, order []orderTe
 		sb.WriteString(" WHERE ")
 		sb.WriteString(where)
 	}
-	args := q.writeGroupHaving(&sb, whereArgs)
+	args = q.writeGroupHaving(&sb, whereArgs)
 	args = append(args, q.writeOrder(&sb, order, len(args))...)
 	sb.WriteString(" LIMIT ")
 	sb.WriteString(q.dialect.placeholder(len(args) + 1))
@@ -247,9 +281,9 @@ func (q *Query) buildKeysetSelect(where string, whereArgs []any, order []orderTe
 }
 
 // keysetCond builds the lexicographic "row is past the boundary" predicate for
-// the given order terms and boundary values. For a forward page (before=false)
-// it selects rows strictly after the boundary in sort order; for a backward page
-// it selects rows strictly before. It expands to an OR of AND-prefixes so it is
+// the given order terms and boundary values. order is the paging order (see
+// pagingOrder): forward, it selects rows strictly after the boundary in sort
+// order; for a backward page, whose order is reversed, strictly before. It expands to an OR of AND-prefixes so it is
 // portable across dialects and correct for mixed ASC/DESC ordering — unlike a
 // row-value comparison, which cannot mix directions.
 //
@@ -260,16 +294,16 @@ func (q *Query) buildKeysetSelect(where string, whereArgs []any, order []orderTe
 // (OrderByNulls); the equality prefix becomes IS NULL and the comparison honours
 // where NULLs sort. A position that has nothing sorting strictly after it (e.g. a
 // NULL boundary under NULLS LAST going forward) contributes no branch.
-func keysetCond(order []orderTerm, vals []any, before bool) Cond {
+func keysetCond(order []orderTerm, vals []any) Cond {
 	var branches []Cond
-	for i := range order {
-		cmp := afterCompare(order[i], vals[i], before)
+	for i, t := range order {
+		cmp := afterCompare(t, vals[i])
 		if cmp == nil {
 			continue
 		}
 		ands := make([]Cond, 0, i+1)
-		for j := 0; j < i; j++ {
-			ands = append(ands, nullEq(order[j].col, vals[j]))
+		for j, v := range vals[:i] {
+			ands = append(ands, nullEq(order[j].col, v))
 		}
 		ands = append(ands, cmp)
 		branches = append(branches, And(ands...))
@@ -293,14 +327,10 @@ func nullEq(col string, v any) Cond {
 
 // afterCompare returns the predicate selecting rows that sort strictly after
 // value v at column t, honouring direction and NULL placement. It returns nil
-// when nothing sorts after v at this position. Paging backward (before) reverses
-// both the direction and the NULL placement.
-func afterCompare(t orderTerm, v any, before bool) Cond {
-	ascending := t.desc == before
+// when nothing sorts after v at this position.
+func afterCompare(t orderTerm, v any) Cond {
+	ascending := !t.desc
 	nulls := t.nulls
-	if before {
-		nulls = flipNulls(nulls)
-	}
 	if v == nil {
 		// After a NULL: under NULLS FIRST the non-NULLs all follow; under NULLS
 		// LAST nothing follows (deeper tiebreakers are handled by other branches).
@@ -407,7 +437,7 @@ func toCursorElem(v any) (cursorElem, error) {
 	case reflect.Bool:
 		return cursorElem{"b", rv.Bool()}, nil
 	default:
-		return cursorElem{}, fmt.Errorf("filtrx: cannot encode keyset value of type %T into a cursor", v)
+		return cursorElem{}, compileErrorf("filtrx: cannot encode keyset value of type %T into a cursor", v)
 	}
 }
 
@@ -417,16 +447,19 @@ func toCursorElem(v any) (cursorElem, error) {
 func decodeCursor(c Cursor) ([]any, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(string(c))
 	if err != nil {
-		return nil, fmt.Errorf("filtrx: invalid cursor: %w", err)
+		return nil, cursorFailed("invalid cursor", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var elems []cursorElem
 	if err := dec.Decode(&elems); err != nil {
-		return nil, fmt.Errorf("filtrx: invalid cursor: %w", err)
+		return nil, cursorFailed("invalid cursor", err)
 	}
 	vals := make([]any, len(elems))
 	for i, e := range elems {
+		if e.T == "0" {
+			continue // a NULL key: vals[i] stays nil
+		}
 		v, err := fromCursorElem(e)
 		if err != nil {
 			return nil, err
@@ -436,77 +469,72 @@ func decodeCursor(c Cursor) ([]any, error) {
 	return vals, nil
 }
 
+// fromCursorElem decodes one non-NULL cursor element.
 func fromCursorElem(e cursorElem) (any, error) {
 	switch e.T {
-	case "0":
-		return nil, nil
 	case "i":
-		num, ok := e.V.(json.Number)
-		if !ok {
-			return nil, badCursorVal(e)
-		}
-		n, err := num.Int64()
-		if err != nil {
-			return nil, badCursorVal(e)
-		}
-		return n, nil
+		return cursorNumber(e, func(n json.Number) (any, error) { return n.Int64() })
 	case "u":
-		num, ok := e.V.(json.Number)
-		if !ok {
-			return nil, badCursorVal(e)
-		}
-		n, err := strconv.ParseUint(num.String(), 10, 64)
-		if err != nil {
-			return nil, badCursorVal(e)
-		}
-		return n, nil
+		return cursorNumber(e, func(n json.Number) (any, error) { return strconv.ParseUint(n.String(), 10, 64) })
 	case "f":
-		num, ok := e.V.(json.Number)
-		if !ok {
-			return nil, badCursorVal(e)
-		}
-		n, err := num.Float64()
-		if err != nil {
-			return nil, badCursorVal(e)
-		}
-		return n, nil
+		return cursorNumber(e, func(n json.Number) (any, error) { return n.Float64() })
 	case "s":
-		s, ok := e.V.(string)
-		if !ok {
-			return nil, badCursorVal(e)
+		if s, ok := e.V.(string); ok {
+			return s, nil
 		}
-		return s, nil
+		return nil, badCursorVal(e)
 	case "b":
-		b, ok := e.V.(bool)
-		if !ok {
-			return nil, badCursorVal(e)
+		if b, ok := e.V.(bool); ok {
+			return b, nil
 		}
-		return b, nil
+		return nil, badCursorVal(e)
 	case "t":
-		s, ok := e.V.(string)
-		if !ok {
-			return nil, badCursorVal(e)
-		}
-		t, err := time.Parse(time.RFC3339Nano, s)
-		if err != nil {
-			return nil, fmt.Errorf("filtrx: invalid cursor time: %w", err)
-		}
-		return t, nil
+		return cursorTime(e)
 	case "x":
-		s, ok := e.V.(string)
-		if !ok {
-			return nil, badCursorVal(e)
-		}
-		b, err := base64.StdEncoding.DecodeString(s)
-		if err != nil {
-			return nil, fmt.Errorf("filtrx: invalid cursor bytes: %w", err)
-		}
-		return b, nil
-	default:
-		return nil, fmt.Errorf("filtrx: unknown cursor value tag %q", e.T)
+		return cursorBytes(e)
 	}
+	return nil, cursorErrorf("filtrx: unknown cursor value tag %q", e.T)
+}
+
+// cursorNumber parses the number of e with parse.
+func cursorNumber(e cursorElem, parse func(json.Number) (any, error)) (any, error) {
+	num, ok := e.V.(json.Number)
+	if !ok {
+		return nil, badCursorVal(e)
+	}
+	v, err := parse(num)
+	if err != nil {
+		return nil, badCursorVal(e)
+	}
+	return v, nil
+}
+
+// cursorTime decodes the RFC 3339 time of e.
+func cursorTime(e cursorElem) (any, error) {
+	s, ok := e.V.(string)
+	if !ok {
+		return nil, badCursorVal(e)
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return nil, cursorFailed("invalid cursor time", err)
+	}
+	return t, nil
+}
+
+// cursorBytes decodes the base64 bytes of e.
+func cursorBytes(e cursorElem) (any, error) {
+	s, ok := e.V.(string)
+	if !ok {
+		return nil, badCursorVal(e)
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, cursorFailed("invalid cursor bytes", err)
+	}
+	return b, nil
 }
 
 func badCursorVal(e cursorElem) error {
-	return fmt.Errorf("filtrx: cursor value %v does not match its type tag %q", e.V, e.T)
+	return cursorErrorf("filtrx: cursor value %v does not match its type tag %q", e.V, e.T)
 }

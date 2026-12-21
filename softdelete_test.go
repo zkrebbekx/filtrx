@@ -25,7 +25,7 @@ func TestSoftDelete(t *testing.T) {
 			}{Status: Text{Eq: Some("active")}}).
 			SoftDelete("deleted_at").
 			OrderBy("id").
-			Page(PagingParams{First: intp(10)})
+			Page(PagingParams{First: new(10)})
 
 		var got []user
 		_, err := List(context.Background(), db, q, &got)
@@ -130,7 +130,7 @@ func TestRelevanceOrder(t *testing.T) {
 		q := From("docs").
 			Cond(fullText{col: "body", config: "english", query: "fast car"}).
 			OrderByRelevance("body", "fast car").
-			Page(PagingParams{First: intp(10)})
+			Page(PagingParams{First: new(10)})
 
 		var got []user
 		_, err := List(context.Background(), db, q, &got)
@@ -145,7 +145,7 @@ func TestRelevanceOrder(t *testing.T) {
 
 	Convey("Given a relevance ordering on MySQL", t, func() {
 		q := From("docs").OrderByRelevance("body", "x").On(MySQL)
-		sql, args := q.buildSelect("", nil, 0, 0, false)
+		sql, args := q.buildSelect("", nil, selectPage{})
 		Convey("Then it uses the MATCH ... AGAINST score", func() {
 			So(sql, ShouldContainSubstring, "ORDER BY MATCH(`body`) AGAINST(? IN NATURAL LANGUAGE MODE) DESC")
 			So(args, ShouldResemble, []any{"x"})

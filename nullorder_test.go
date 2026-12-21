@@ -11,16 +11,16 @@ import (
 func TestOrderClause(t *testing.T) {
 	Convey("Given a dialect with native NULLS ordering (Postgres)", t, func() {
 		Convey("Then NULLS LAST and NULLS FIRST suffix the term", func() {
-			So(orderClause(Postgres, `"x"`, false, nullsLast), ShouldEqual, `"x" NULLS LAST`)
-			So(orderClause(Postgres, `"x"`, true, nullsFirst), ShouldEqual, `"x" DESC NULLS FIRST`)
-			So(orderClause(Postgres, `"x"`, false, nullsDefault), ShouldEqual, `"x"`)
+			So(orderClause(Postgres, `"x"`, orderTerm{nulls: nullsLast}), ShouldEqual, `"x" NULLS LAST`)
+			So(orderClause(Postgres, `"x"`, orderTerm{desc: true, nulls: nullsFirst}), ShouldEqual, `"x" DESC NULLS FIRST`)
+			So(orderClause(Postgres, `"x"`, orderTerm{nulls: nullsDefault}), ShouldEqual, `"x"`)
 		})
 	})
 
 	Convey("Given MySQL, which lacks NULLS ordering", t, func() {
 		Convey("Then it is emulated with a leading ISNULL() key", func() {
-			So(orderClause(MySQL, "`x`", false, nullsLast), ShouldEqual, "ISNULL(`x`), `x`")
-			So(orderClause(MySQL, "`x`", true, nullsFirst), ShouldEqual, "ISNULL(`x`) DESC, `x` DESC")
+			So(orderClause(MySQL, "`x`", orderTerm{nulls: nullsLast}), ShouldEqual, "ISNULL(`x`), `x`")
+			So(orderClause(MySQL, "`x`", orderTerm{desc: true, nulls: nullsFirst}), ShouldEqual, "ISNULL(`x`) DESC, `x` DESC")
 		})
 	})
 }
@@ -30,14 +30,14 @@ func TestKeysetCondNulls(t *testing.T) {
 		order := []orderTerm{{col: "x", nulls: nullsLast}}
 
 		Convey("When the boundary is a non-NULL value, forward", func() {
-			sql, _ := Build(keysetCond(order, []any{5}, false), Postgres)
+			sql, _ := Build(keysetCond(order, []any{5}), Postgres)
 			Convey("Then NULLs (which sort last) are also after it", func() {
 				So(sql, ShouldEqual, `("x" > $1 OR "x" IS NULL)`)
 			})
 		})
 
 		Convey("When the boundary is NULL, forward", func() {
-			sql, _ := Build(keysetCond(order, []any{nil}, false), Postgres)
+			sql, _ := Build(keysetCond(order, []any{nil}), Postgres)
 			Convey("Then nothing sorts after, so it matches nothing", func() {
 				So(sql, ShouldEqual, `1=0`)
 			})
@@ -48,14 +48,14 @@ func TestKeysetCondNulls(t *testing.T) {
 		order := []orderTerm{{col: "x", nulls: nullsFirst}}
 
 		Convey("When the boundary is NULL, forward", func() {
-			sql, _ := Build(keysetCond(order, []any{nil}, false), Postgres)
+			sql, _ := Build(keysetCond(order, []any{nil}), Postgres)
 			Convey("Then all non-NULL rows follow", func() {
 				So(sql, ShouldEqual, `"x" IS NOT NULL`)
 			})
 		})
 
 		Convey("When the boundary is non-NULL, forward", func() {
-			sql, _ := Build(keysetCond(order, []any{5}, false), Postgres)
+			sql, _ := Build(keysetCond(order, []any{5}), Postgres)
 			Convey("Then NULLs (already before) are excluded", func() {
 				So(sql, ShouldEqual, `"x" > $1`)
 			})
@@ -64,7 +64,7 @@ func TestKeysetCondNulls(t *testing.T) {
 
 	Convey("Given two columns: nullable ASC NULLS LAST, then a NOT NULL tiebreaker", t, func() {
 		order := []orderTerm{{col: "a", nulls: nullsLast}, {col: "b"}}
-		sql, _ := Build(keysetCond(order, []any{5, 10}, false), Postgres)
+		sql, _ := Build(keysetCond(order, []any{5, 10}), Postgres)
 		Convey("When forward", func() {
 			Convey("Then the prefix equality and tiebreaker compose correctly", func() {
 				So(sql, ShouldEqual, `(("a" > $1 OR "a" IS NULL) OR ("a" = $2 AND "b" > $3))`)

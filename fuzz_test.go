@@ -20,7 +20,7 @@ func BenchmarkKeysetCond(b *testing.B) {
 	vals := []any{"2026-01-01", 5}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = keysetCond(order, vals, false)
+		_ = keysetCond(order, vals)
 	}
 }
 

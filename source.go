@@ -1,7 +1,6 @@
 package filtrx
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 )
@@ -32,11 +31,6 @@ type Table struct{}
 // correlated EXISTS via Raw instead.
 type Join struct{}
 
-var (
-	tableType = reflect.TypeOf(Table{})
-	joinType  = reflect.TypeOf(Join{})
-)
-
 // sourceSpec is the FROM clause and joins compiled from a filter struct's marker
 // fields. It is nil for a single-table filter that declares no Table field.
 type sourceSpec struct {
@@ -56,10 +50,10 @@ type joinSpec struct {
 func parseTable(f reflect.StructField, s *sourceSpec) error {
 	table := f.Tag.Get("table")
 	if table == "" {
-		return fmt.Errorf("filtrx: Table field %s needs a table tag", f.Name)
+		return compileErrorf("filtrx: Table field %s needs a table tag", f.Name)
 	}
 	if s.table != "" {
-		return fmt.Errorf("filtrx: filter has more than one Table field")
+		return compileErrorf("filtrx: filter has more than one Table field")
 	}
 	s.table = table
 	s.alias = f.Tag.Get("as")
@@ -70,11 +64,11 @@ func parseTable(f reflect.StructField, s *sourceSpec) error {
 func parseJoin(f reflect.StructField) (joinSpec, error) {
 	table := f.Tag.Get("table")
 	if table == "" {
-		return joinSpec{}, fmt.Errorf("filtrx: Join field %s needs a table tag", f.Name)
+		return joinSpec{}, compileErrorf("filtrx: Join field %s needs a table tag", f.Name)
 	}
 	on := f.Tag.Get("on")
 	if on == "" {
-		return joinSpec{}, fmt.Errorf("filtrx: Join field %s needs an on tag", f.Name)
+		return joinSpec{}, compileErrorf("filtrx: Join field %s needs an on tag", f.Name)
 	}
 	kind, err := joinKind(f.Tag.Get("type"), f.Name)
 	if err != nil {
@@ -94,7 +88,7 @@ func joinKind(tag, field string) (string, error) {
 	case "full":
 		return "FULL", nil
 	default:
-		return "", fmt.Errorf("filtrx: Join field %s has unknown type %q", field, tag)
+		return "", compileErrorf("filtrx: Join field %s has unknown type %q", field, tag)
 	}
 }
 

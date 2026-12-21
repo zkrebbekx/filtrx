@@ -20,14 +20,14 @@ type Predicate interface {
 // fields; only the set ones become conditions, AND-joined. Its zero value
 // contributes nothing, and one Range covers "between" via Gte plus Lte.
 type Range[T any] struct {
-	Eq     Opt[T]    `json:"eq,omitempty"`
-	Ne     Opt[T]    `json:"ne,omitempty"`
-	Gt     Opt[T]    `json:"gt,omitempty"`
-	Lt     Opt[T]    `json:"lt,omitempty"`
-	Gte    Opt[T]    `json:"gte,omitempty"`
-	Lte    Opt[T]    `json:"lte,omitempty"`
+	Eq     Opt[T]    `json:"eq"`
+	Ne     Opt[T]    `json:"ne"`
+	Gt     Opt[T]    `json:"gt"`
+	Lt     Opt[T]    `json:"lt"`
+	Gte    Opt[T]    `json:"gte"`
+	Lte    Opt[T]    `json:"lte"`
 	In     []T       `json:"in,omitempty"`
-	IsNull Opt[bool] `json:"null,omitempty"`
+	IsNull Opt[bool] `json:"null"`
 }
 
 // Predicates implements Predicate.
@@ -46,10 +46,10 @@ func (r Range[T]) Predicates(col string) []Cond {
 // Match is a filter holder for a column compared only by equality and set
 // membership — booleans, enums, UUIDs, any comparable type that has no ordering.
 type Match[T comparable] struct {
-	Eq     Opt[T]    `json:"eq,omitempty"`
-	Ne     Opt[T]    `json:"ne,omitempty"`
+	Eq     Opt[T]    `json:"eq"`
+	Ne     Opt[T]    `json:"ne"`
 	In     []T       `json:"in,omitempty"`
-	IsNull Opt[bool] `json:"null,omitempty"`
+	IsNull Opt[bool] `json:"null"`
 }
 
 // Predicates implements Predicate.
@@ -65,12 +65,12 @@ func (m Match[T]) Predicates(col string) []Cond {
 // matching: Like is case-sensitive, ILike case-insensitive (emitted as ILIKE on
 // Postgres; pair it with a lowered column elsewhere).
 type Text struct {
-	Eq     Opt[string] `json:"eq,omitempty"`
-	Ne     Opt[string] `json:"ne,omitempty"`
-	Like   Opt[string] `json:"like,omitempty"`
-	ILike  Opt[string] `json:"ilike,omitempty"`
+	Eq     Opt[string] `json:"eq"`
+	Ne     Opt[string] `json:"ne"`
+	Like   Opt[string] `json:"like"`
+	ILike  Opt[string] `json:"ilike"`
 	In     []string    `json:"in,omitempty"`
-	IsNull Opt[bool]   `json:"null,omitempty"`
+	IsNull Opt[bool]   `json:"null"`
 }
 
 // Predicates implements Predicate.

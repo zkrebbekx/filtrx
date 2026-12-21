@@ -32,7 +32,7 @@ func TestGroupByHaving(t *testing.T) {
 			GroupBy("customer_id").
 			Having(Raw("SUM(total) > ?", 100)).
 			OrderBy("customer_id").
-			Page(PagingParams{First: intp(10), IncludeTotal: true})
+			Page(PagingParams{First: new(10), IncludeTotal: true})
 
 		var got []custTotal
 		info, err := List(context.Background(), db, q, &got)

@@ -49,7 +49,7 @@ func buildAt(c Cond, d Dialect, start int) (sql string, args []any) {
 	return b.sql.String(), b.args
 }
 
-// Comparison operators. The tag word on the left of each mapping (see opWords)
+// Comparison operators. The tag word on the left of each mapping (see opWord)
 // is what users write in `op:"..."` struct tags; the value is the SQL emitted.
 type op string
 
@@ -74,23 +74,41 @@ const (
 	opOverlaps    op = "&&"
 )
 
-// opWords maps the words accepted in `op:"..."` tags to operators.
-var opWords = map[string]op{
-	"eq":          opEq,
-	"ne":          opNe,
-	"gt":          opGt,
-	"lt":          opLt,
-	"gte":         opGte,
-	"lte":         opLte,
-	"like":        opLike,
-	"ilike":       opILike,
-	"in":          opIn,
-	"nin":         opNotIn,
-	"null":        opNull,
-	"nnull":       opNNull,
-	"contains":    opContains,
-	"containedby": opContainedBy,
-	"overlaps":    opOverlaps,
+// opWord returns the operator of a word accepted in `op:"..."` tags.
+func opWord(w string) (op, bool) {
+	switch w {
+	case "eq":
+		return opEq, true
+	case "ne":
+		return opNe, true
+	case "gt":
+		return opGt, true
+	case "lt":
+		return opLt, true
+	case "gte":
+		return opGte, true
+	case "lte":
+		return opLte, true
+	case "like":
+		return opLike, true
+	case "ilike":
+		return opILike, true
+	case "in":
+		return opIn, true
+	case "nin":
+		return opNotIn, true
+	case "null":
+		return opNull, true
+	case "nnull":
+		return opNNull, true
+	case "contains":
+		return opContains, true
+	case "containedby":
+		return opContainedBy, true
+	case "overlaps":
+		return opOverlaps, true
+	}
+	return "", false
 }
 
 // cmp is a leaf comparison: column op value. For opIn/opNotIn the value is a
@@ -117,22 +135,19 @@ func (c leaf) write(b *builder) {
 		return
 	}
 	b.sql.WriteString(b.d.quoteIdent(c.col))
-	switch c.op {
-	case opNull, opNNull:
-		b.sql.WriteByte(' ')
-		b.sql.WriteString(string(c.op))
-	case opIn, opNotIn:
-		b.sql.WriteByte(' ')
-		b.sql.WriteString(string(c.op))
+	b.sql.WriteByte(' ')
+	b.sql.WriteString(string(c.op))
+	if c.op == opNull || c.op == opNNull {
+		return
+	}
+	if c.op == opIn || c.op == opNotIn {
 		b.sql.WriteString(" (")
 		b.writeList(c.val)
 		b.sql.WriteByte(')')
-	default:
-		b.sql.WriteByte(' ')
-		b.sql.WriteString(string(c.op))
-		b.sql.WriteByte(' ')
-		b.sql.WriteString(b.bind(c.val))
+		return
 	}
+	b.sql.WriteByte(' ')
+	b.sql.WriteString(b.bind(c.val))
 }
 
 // emptySlice reports whether val is a slice with no elements.

@@ -43,7 +43,7 @@ func TestList(t *testing.T) {
 				Status Text `col:"status"`
 			}{Status: Text{Eq: Some("active")}}).
 			OrderBy("id").
-			Page(PagingParams{First: intp(10), IncludeTotal: true})
+			Page(PagingParams{First: new(10), IncludeTotal: true})
 
 		var got []user
 		info, err := List(context.Background(), db, q, &got)
@@ -73,7 +73,7 @@ func TestList(t *testing.T) {
 					AddRow(1, "a", 9).AddRow(2, "b", 9).AddRow(3, "c", 9),
 			)
 
-		q := From("users").OrderBy("id").Page(PagingParams{First: intp(2), IncludeTotal: true})
+		q := From("users").OrderBy("id").Page(PagingParams{First: new(2), IncludeTotal: true})
 		var got []user
 		info, err := List(context.Background(), db, q, &got)
 
@@ -99,7 +99,7 @@ func TestList(t *testing.T) {
 			WithArgs(6, 95).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(96, "z"))
 
-		q := From("users").OrderBy("id").Page(PagingParams{Last: intp(5)})
+		q := From("users").OrderBy("id").Page(PagingParams{Last: new(5)})
 		var got []user
 		info, err := List(context.Background(), db, q, &got)
 
@@ -126,7 +126,7 @@ func TestList(t *testing.T) {
 		mock.ExpectQuery(`SELECT COUNT(*) FROM "users"`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
-		q := From("users").Page(PagingParams{First: intp(10), IncludeTotal: true})
+		q := From("users").Page(PagingParams{First: new(10), IncludeTotal: true})
 		var got []user
 		info, err := List(context.Background(), db, q, &got)
 
@@ -160,7 +160,7 @@ func TestList(t *testing.T) {
 			Home *addr `db:"home"`
 		}
 
-		q := From("people").Page(PagingParams{First: intp(10)})
+		q := From("people").Page(PagingParams{First: new(10)})
 		var got []person
 		_, err := List(context.Background(), db, q, &got)
 
@@ -187,7 +187,7 @@ func TestList(t *testing.T) {
 					AddRow(1, "ann", "2026-01-01"),
 			)
 
-		q := From("users").Page(PagingParams{First: intp(2)})
+		q := From("users").Page(PagingParams{First: new(2)})
 		var got []user
 		_, err := List(context.Background(), db, q, &got)
 

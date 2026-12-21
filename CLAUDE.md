@@ -51,12 +51,54 @@ dependency is sqlx. Keep it that way.
 
 ```bash
 make test         # go test -race ./...
-make lint         # golangci-lint
+make lint         # golangci-lint and the ast-grep rules
+make check    # every CI check: lint, test, tidy, fmt, vet, fix
 make cover        # HTML coverage report
 make integration  # real-database suite (needs Docker)
 ```
 
 Always run `make lint test` before committing.
+
+## Lint and checks
+
+CI fails on any finding. Fix the code; do not add a `//nolint` or a config
+exception without a written reason next to it. Run `make check` before you commit.
+
+| Check | What it enforces |
+| --- | --- |
+| `golangci-lint` (`.golangci.yml`, pinned v2.16.0) | Correctness, security, style, modern Go, and complexity limits: gocognit 20, nestif 4, funlen 80 lines or 50 statements, at most 3 results and 8 parameters, no boolean control-flag parameters, no package-level variables except sentinel errors. depguard allows only the modules each package imports today. |
+| `ast-grep` (`.ast-grep/rules`) | Tests use Given/When/Then `Convey` blocks, with no `t.Run` and no `time.Sleep`. Library code has no `panic` (except `New*`/`Must*`), `context.Background`, `log`, `os.Getenv`, or matching on error text. `cmd/` and `examples/` are programs and are exempt. |
+| `go mod tidy -diff`, `gofmt -s -l`, `go vet`, `go fix -diff` | The module is tidy, the code is formatted, and the modernizers have nothing to change. |
+
+Each ast-grep rule has examples in `.ast-grep/tests`. After you change a rule,
+run `ast-grep test --skip-snapshot-tests`.
+
+A configuration exception that stays has a reason, written next to it in
+`.golangci.yml`:
+
+- revive `unhandled-error` ignores writes to `strings.Builder` and
+  `bytes.Buffer`, which never fail, and `fmt.Fprint*` into them.
+- gocritic `hugeParam` is off: a config struct passed by pointer becomes
+  mutable for no gain.
+- gocritic `emptyFallthrough` is off: exhaustive needs every enum value named,
+  and a value that shares the default's handling is written as
+  `case X: fallthrough`.
+- exhaustive skips `reflect.Kind`: a switch over its 27 values handles the
+  kinds that apply and sends the rest to `default`.
+- exhaustive checks `switch` statements, not map literals: a map keyed by an
+  enum is often a set, not a full mapping.
+- gocognit replaces cyclop and revive's complexity rules: a flat dispatch
+  switch is easy to read.
+- modernize `omitzero` is off: it changes JSON output.
+- revive `unchecked-type-assertion` accepts `v, _ := x.(T)`, a visible choice
+  where the type is already known. errcheck still rejects a bare `x.(T)`.
+- gomoddirectives allows a local `replace`: an examples or tool module builds
+  against the code in this repository.
+- Test files may exceed the complexity limits, and may dot-import goconvey.
+- `forbidigo` allows `fmt.Print*` and `os.Exit` in `cmd/` and `examples/`.
+- ast-grep `test-uses-convey` ignores the three `integration` Test funcs. Each
+  one starts a database and passes it to the shared suites, which open the
+  `Convey` blocks.
 
 ## Coding standards
 
@@ -79,8 +121,13 @@ Follow the Go standard library style ([Effective Go](https://go.dev/doc/effectiv
 
 ### Errors
 
-- Wrap with `%w`. Listing helpers wrap causes in the sentinels `ErrCompile` and
-  `ErrQuery` so callers can `errors.Is`.
+- Every error matches one sentinel with `errors.Is`:
+  - `ErrCompile`: a filter or query that does not compile.
+  - `ErrQuery`: the database rejected or failed the query.
+  - `ErrBind`: a query string that does not bind.
+  - `ErrCursor`: a keyset cursor that does not decode.
+- Make a new error with `compileErrorf`, `queryErrorf`, `bindErrorf` or
+  `cursorErrorf` (`errors.go`). Wrap a cause with `%w`.
 - `Paginate` panics only on contradictory *programmer* arguments (First with
   Last, negatives) — never on runtime input. Input compilation returns an error.
 

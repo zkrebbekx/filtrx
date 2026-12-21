@@ -70,9 +70,9 @@ func TestSeekConflict(t *testing.T) {
 func TestBuildersAndOpt(t *testing.T) {
 	Convey("Given the comparison builders that other tests don't exercise", t, func() {
 		c := And(Ne("a", 1), Lte("b", 2), Like("c", "x%"), Gte("d", 3), IsNotNull("e"), NotIn("f", []int{1, 2}))
-		sql, _ := Build(c, Postgres)
+		query, _ := Build(c, Postgres)
 		Convey("Then each renders its operator", func() {
-			So(sql, ShouldEqual, `("a" <> $1 AND "b" <= $2 AND "c" LIKE $3 AND "d" >= $4 AND "e" IS NOT NULL AND "f" NOT IN ($5, $6))`)
+			So(query, ShouldEqual, `("a" <> $1 AND "b" <= $2 AND "c" LIKE $3 AND "d" >= $4 AND "e" IS NOT NULL AND "f" NOT IN ($5, $6))`)
 		})
 	})
 
@@ -104,16 +104,16 @@ func TestDialectsMySQLSQLite(t *testing.T) {
 		c := And(Eq("a", 1), In("b", []int{2, 3}))
 
 		Convey("When built for MySQL", func() {
-			sql, _ := Build(c, MySQL)
-			So(sql, ShouldEqual, "(`a` = ? AND `b` IN (?, ?))")
+			query, _ := Build(c, MySQL)
+			So(query, ShouldEqual, "(`a` = ? AND `b` IN (?, ?))")
 			So(MySQL.allRowsLimit(), ShouldEqual, "18446744073709551615")
 			So(MySQL.supportsNullsOrdering(), ShouldBeFalse)
 			So(MySQL.supportsWindowCount(), ShouldBeTrue)
 		})
 
 		Convey("When built for SQLite", func() {
-			sql, _ := Build(c, SQLite)
-			So(sql, ShouldEqual, `("a" = ? AND "b" IN (?, ?))`)
+			query, _ := Build(c, SQLite)
+			So(query, ShouldEqual, `("a" = ? AND "b" IN (?, ?))`)
 			So(SQLite.allRowsLimit(), ShouldEqual, "-1")
 			So(SQLite.supportsNullsOrdering(), ShouldBeTrue)
 			So(SQLite.supportsWindowCount(), ShouldBeTrue)
