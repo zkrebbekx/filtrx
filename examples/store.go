@@ -19,7 +19,7 @@ const (
 	colViews = "views"
 )
 
-// sortable() whitelists the sort keys a request may use, mapping each to its real
+// sortable whitelists the sort keys a request may use, mapping each to its real
 // column so a sort parameter can never inject SQL.
 func sortable() map[string]string {
 	return map[string]string{
