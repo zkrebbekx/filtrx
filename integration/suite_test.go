@@ -16,7 +16,6 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	. "github.com/smartystreets/goconvey/convey"
-
 	"github.com/zkrebbekx/filtrx"
 )
 
@@ -39,13 +38,16 @@ type productFilter struct {
 	Any      []productFilter   `group:"or"`
 }
 
-var seed = []product{
-	{1, "Hammer", "tools", 1000, 1},
-	{2, "Wrench", "tools", 1500, 1},
-	{3, "Drill", "tools", 5000, 0},
-	{4, "Apple", "food", 200, 1},
-	{5, "Bread", "food", 300, 1},
-	{6, "Milk", "food", 150, 0},
+// seed returns the rows that setupSchema inserts.
+func seed() []product {
+	return []product{
+		{1, "Hammer", "tools", 1000, 1},
+		{2, "Wrench", "tools", 1500, 1},
+		{3, "Drill", "tools", 5000, 0},
+		{4, "Apple", "food", 200, 1},
+		{5, "Bread", "food", 300, 1},
+		{6, "Milk", "food", 150, 0},
+	}
 }
 
 func setupSchema(ctx context.Context, t *testing.T, db *sqlx.DB) {
@@ -59,7 +61,7 @@ func setupSchema(ctx context.Context, t *testing.T, db *sqlx.DB) {
 		in_stock   INTEGER NOT NULL,
 		deleted_at TIMESTAMP NULL
 	)`)
-	for _, p := range seed {
+	for _, p := range seed() {
 		db.MustExecContext(ctx, db.Rebind(
 			`INSERT INTO products (id, name, category, price, in_stock) VALUES (?, ?, ?, ?, ?)`),
 			p.ID, p.Name, p.Category, p.Price, p.InStock)
@@ -131,7 +133,8 @@ func ids(ps []product) []int {
 
 // runSuite is the portable behavioural contract executed against every engine.
 func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
-	ctx := context.Background()
+	t.Helper()
+	ctx := t.Context()
 	setupSchema(ctx, t, db)
 
 	Convey("Given a products table seeded across two categories", t, func() {
@@ -197,7 +200,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 			var got []product
 			info, err := filtrx.List(ctx, db,
 				From(d, "products").OrderBy("id").
-					Page(filtrx.PagingParams{First: ptr(2), IncludeTotal: true}),
+					Page(filtrx.PagingParams{First: new(2), IncludeTotal: true}),
 				&got)
 			Convey("Then the window, total and truncation flag are correct in one query", func() {
 				So(err, ShouldBeNil)
@@ -211,7 +214,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 			var got []product
 			info, err := filtrx.List(ctx, db,
 				From(d, "products").OrderBy("id").
-					Page(filtrx.PagingParams{Last: ptr(2)}),
+					Page(filtrx.PagingParams{Last: new(2)}),
 				&got)
 			Convey("Then the last records are returned with the resolved offset", func() {
 				So(err, ShouldBeNil)
@@ -225,7 +228,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 			var got []product
 			_, err := filtrx.List(ctx, db,
 				From(d, "products").OrderBy("id").
-					Page(filtrx.PagingParams{After: ptr(4), First: ptr(10)}),
+					Page(filtrx.PagingParams{After: new(4), First: new(10)}),
 				&got)
 			Convey("Then only records past the offset are returned", func() {
 				So(err, ShouldBeNil)
@@ -239,7 +242,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 				filtrx.For(productByTier{Tier: filtrx.Text{Eq: filtrx.Some("pro")}}).
 					On(d).
 					OrderBy("p.id").
-					Page(filtrx.PagingParams{First: ptr(10), IncludeTotal: true}),
+					Page(filtrx.PagingParams{First: new(10), IncludeTotal: true}),
 				&got)
 			Convey("Then only products in a pro-tier category come back", func() {
 				So(err, ShouldBeNil)
@@ -257,7 +260,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 						Sub:  reviewSub{Rating: filtrx.Range[int]{Gte: filtrx.Some(5)}},
 					},
 				}).On(d).OrderBy("p.id").
-					Page(filtrx.PagingParams{First: ptr(10), IncludeTotal: true}),
+					Page(filtrx.PagingParams{First: new(10), IncludeTotal: true}),
 				&got)
 			Convey("Then each matching base row appears once, with no fan-out", func() {
 				So(err, ShouldBeNil)
@@ -355,7 +358,7 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 				From(d, "products").
 					Where(productFilter{Category: filtrx.Text{Eq: filtrx.Some("nonexistent")}}).
 					OrderBy("id").
-					Page(filtrx.PagingParams{First: ptr(5), IncludeTotal: true}),
+					Page(filtrx.PagingParams{First: new(5), IncludeTotal: true}),
 				&got)
 			Convey("Then it reports zero via the count fallback", func() {
 				So(err, ShouldBeNil)
@@ -370,7 +373,8 @@ func runSuite(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 // schema first and runs as a single leaf so its writes do not leak into the
 // read-only suite (whose leaves share one database).
 func runMutations(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
-	ctx := context.Background()
+	t.Helper()
+	ctx := t.Context()
 	setupSchema(ctx, t, db)
 
 	Convey("Given the seeded products, when updating then deleting by filter", t, func() {
@@ -410,7 +414,8 @@ func runMutations(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 // UPDATE sits in the closure body (re-run per leaf, idempotent) so each scope
 // leaf sees the same state.
 func runSoftDelete(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
-	ctx := context.Background()
+	t.Helper()
+	ctx := t.Context()
 	setupSchema(ctx, t, db)
 
 	Convey("Given the food products are soft-deleted", t, func() {
@@ -444,8 +449,6 @@ func runSoftDelete(t *testing.T, db *sqlx.DB, d filtrx.Dialect) {
 		})
 	})
 }
-
-func ptr(n int) *int { return &n }
 
 // From builds a query already pinned to the engine's dialect.
 func From(d filtrx.Dialect, table string) *filtrx.Query {

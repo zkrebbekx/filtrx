@@ -11,6 +11,7 @@ cover: ## Run tests and open an HTML coverage report
 lint: ## Run golangci-lint and the ast-grep rules (both must be installed)
 	golangci-lint run
 	(cd examples && golangci-lint run)
+	(cd integration && golangci-lint run --build-tags=integration)
 	ast-grep test --skip-snapshot-tests
 	ast-grep scan
 

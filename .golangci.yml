@@ -156,6 +156,10 @@ linters:
             - github.com/jmoiron/sqlx
             - github.com/lib/pq
             - github.com/smartystreets/goconvey
+            # The integration module runs the suite against real databases.
+            - github.com/go-sql-driver/mysql
+            - github.com/testcontainers/testcontainers-go
+            - modernc.org/sqlite
     forbidigo:
       forbid:
         - pattern: ^fmt\.Print(f|ln)?$
