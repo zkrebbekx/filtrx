@@ -19,7 +19,6 @@ type userFilter struct {
 
 func TestWhere(t *testing.T) {
 	Convey("Given a tagged filter struct", t, func() {
-
 		Convey("When nothing is set", func() {
 			c, err := Where(userFilter{})
 			Convey("Then it compiles to a nil condition", func() {
@@ -150,7 +149,8 @@ func TestWhere(t *testing.T) {
 		Convey("When a request body is unmarshalled into the struct", func() {
 			var f userFilter
 			body := `{"Status":{"eq":"active"},"Age":{"gte":18},"Roles":["admin"]}`
-			err := json.Unmarshal([]byte(body), &f)
+			// The keys are the Go field names, which encoding/json matches.
+			err := json.Unmarshal([]byte(body), &f) //nolint:musttag // See above.
 			c, _ := Where(f)
 			sql, args := Build(c, Postgres)
 			Convey("Then present keys become predicates and absent ones are skipped", func() {

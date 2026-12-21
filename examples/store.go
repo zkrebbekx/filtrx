@@ -13,12 +13,20 @@ import (
 // Store is the data-access layer. Every method shows a different filtrx feature.
 type Store struct{ db *sqlx.DB }
 
-// sortable whitelists the sort keys a request may use, mapping each to its real
+// The article columns that a request may sort by.
+const (
+	colTitle = "title"
+	colViews = "views"
+)
+
+// sortable() whitelists the sort keys a request may use, mapping each to its real
 // column so a sort parameter can never inject SQL.
-var sortable = map[string]string{
-	"title":   "title",
-	"views":   "views",
-	"created": "created_at",
+func sortable() map[string]string {
+	return map[string]string{
+		colTitle:  colTitle,
+		colViews:  colViews,
+		"created": "created_at",
+	}
 }
 
 // ListArticles is the bread-and-butter endpoint: a struct filter filled from the
@@ -36,10 +44,10 @@ func (s *Store) ListArticles(ctx context.Context, vals url.Values) ([]Article, f
 	}
 
 	q := filtrx.From("articles").
-		Select(articleCols...).
+		Select(articleCols()...).
 		Where(f).
 		SoftDelete("deleted_at").
-		Sort(vals.Get("sort"), sortable).
+		Sort(vals.Get("sort"), sortable()).
 		OrderBy("id"). // stable tiebreaker
 		Page(page)
 
@@ -60,7 +68,7 @@ func (s *Store) ArticleFeed(ctx context.Context, vals url.Values) (filtrx.Connec
 		seek.Size = 10
 	}
 	q := filtrx.From("articles").
-		Select(articleCols...).
+		Select(articleCols()...).
 		SoftDelete("deleted_at").
 		OrderByDesc("created_at").
 		OrderBy("id"). // unique tiebreaker → total order
@@ -74,7 +82,7 @@ func (s *Store) ArticleFeed(ctx context.Context, vals url.Values) (filtrx.Connec
 func (s *Store) SearchArticles(ctx context.Context, query string) ([]Article, error) {
 	f := ArticleSearch{Body: filtrx.FullText{Query: filtrx.Some(query)}}
 	q := filtrx.From("articles").
-		Select(articleCols...).
+		Select(articleCols()...).
 		Where(f).
 		SoftDelete("deleted_at").
 		OrderByRelevance("search_vec", query)
@@ -120,12 +128,12 @@ func (s *Store) PublishedAuthors(ctx context.Context) ([]Author, error) {
 
 // ArticleCountsByAuthor groups and filters groups. Demonstrates: GroupBy, Having,
 // an aggregate projection.
-func (s *Store) ArticleCountsByAuthor(ctx context.Context, min int) ([]AuthorArticleCount, error) {
+func (s *Store) ArticleCountsByAuthor(ctx context.Context, minCount int) ([]AuthorArticleCount, error) {
 	q := filtrx.From("articles").
 		Select("author_id", "COUNT(*) AS n").
 		SoftDelete("deleted_at").
 		GroupBy("author_id").
-		Having(filtrx.Raw("COUNT(*) >= ?", min)).
+		Having(filtrx.Raw("COUNT(*) >= ?", minCount)).
 		OrderByDesc("n").
 		OrderBy("author_id")
 
@@ -138,7 +146,7 @@ func (s *Store) ArticleCountsByAuthor(ctx context.Context, min int) ([]AuthorArt
 // Demonstrates: the Overlaps builder via Cond.
 func (s *Store) ArticlesByTag(ctx context.Context, tags []string) ([]Article, error) {
 	q := filtrx.From("articles").
-		Select(articleCols...).
+		Select(articleCols()...).
 		Cond(filtrx.Overlaps("tags", pq.Array(tags))).
 		SoftDelete("deleted_at").
 		OrderBy("id")

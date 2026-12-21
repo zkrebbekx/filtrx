@@ -18,7 +18,6 @@ type orderJoinFilter struct {
 
 func TestJoins(t *testing.T) {
 	Convey("Given a join-backed filter struct", t, func() {
-
 		Convey("When compiled with qualified columns", func() {
 			c, err := Where(orderJoinFilter{
 				Status: Text{Eq: Some("active")},
@@ -44,7 +43,7 @@ func TestJoins(t *testing.T) {
 			q := For(orderJoinFilter{
 				Status: Text{Eq: Some("active")},
 				Total:  Range[int]{Gt: Some(100)},
-			}).Page(PagingParams{First: intp(2)})
+			}).Page(PagingParams{First: new(2)})
 
 			var got []user
 			_, err := List(context.Background(), db, q, &got)

@@ -8,7 +8,6 @@ import (
 
 func TestBuild(t *testing.T) {
 	Convey("Given a condition tree", t, func() {
-
 		Convey("When it is nil", func() {
 			sql, args := Build(nil, Postgres)
 			Convey("Then the SQL and args are empty", func() {

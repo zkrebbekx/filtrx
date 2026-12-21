@@ -61,28 +61,11 @@ func TruncateAt(limit int) (p PagingParams) {
 // Paginate panics on contradictory arguments (First with Last, or a negative
 // First/Last); these are programming errors, not runtime input.
 func Paginate(p PagingParams) (paginator func(total int) (limit int, offset int), needsTotal bool) {
-	var limit, offset int
-	if p.First != nil && p.Last != nil {
-		panic("filtrx: cannot specify both First and Last")
+	limit, ok := pageSize(p)
+	if !ok {
+		return nil, p.IncludeTotal
 	}
-	if p.First != nil {
-		if *p.First < 0 {
-			panic("filtrx: First must be non-negative")
-		}
-		if *p.First == 0 {
-			return nil, p.IncludeTotal
-		}
-		limit = *p.First
-	}
-	if p.Last != nil {
-		if *p.Last < 0 {
-			panic("filtrx: Last must be non-negative")
-		}
-		if *p.Last == 0 {
-			return nil, p.IncludeTotal
-		}
-		limit = -*p.Last
-	}
+	var offset int
 	if p.After != nil && *p.After >= 0 {
 		offset = *p.After + 1
 	}
@@ -90,15 +73,7 @@ func Paginate(p PagingParams) (paginator func(total int) (limit int, offset int)
 		if *p.Before <= offset {
 			return nil, p.IncludeTotal
 		}
-		if limit < 0 {
-			limit = -limit
-			if offset == 0 && *p.Before > limit {
-				offset = *p.Before - limit
-			}
-		}
-		if limit == 0 || *p.Before-offset < limit {
-			limit = *p.Before - offset
-		}
+		limit, offset = beforeWindow(*p.Before, limit, offset)
 	}
 	return func(total int) (int, int) {
 		if limit < 0 {
@@ -109,4 +84,47 @@ func Paginate(p PagingParams) (paginator func(total int) (limit int, offset int)
 		}
 		return limit, offset
 	}, limit < 0
+}
+
+// pageSize returns the signed page size of p: First as a positive size, Last
+// as a negative one, or 0 for no bound. ok is false when First or Last is
+// zero, so no records are fetched.
+func pageSize(p PagingParams) (size int, ok bool) {
+	if p.First != nil && p.Last != nil {
+		// Paginate documents this panic: it is a programming error.
+		// ast-grep-ignore: no-panic-in-library
+		panic("filtrx: cannot specify both First and Last")
+	}
+	switch {
+	case p.First != nil:
+		if *p.First < 0 {
+			// Paginate documents this panic: it is a programming error.
+			// ast-grep-ignore: no-panic-in-library
+			panic("filtrx: First must be non-negative")
+		}
+		return *p.First, *p.First != 0
+	case p.Last != nil:
+		if *p.Last < 0 {
+			// Paginate documents this panic: it is a programming error.
+			// ast-grep-ignore: no-panic-in-library
+			panic("filtrx: Last must be non-negative")
+		}
+		return -*p.Last, *p.Last != 0
+	}
+	return 0, true
+}
+
+// beforeWindow narrows a window that starts at offset so that it ends before
+// the record at index before. A negative limit (Last) counts back from before.
+func beforeWindow(before, limit, offset int) (newLimit, newOffset int) {
+	if limit < 0 {
+		limit = -limit
+		if offset == 0 && before > limit {
+			offset = before - limit
+		}
+	}
+	if limit == 0 || before-offset < limit {
+		limit = before - offset
+	}
+	return limit, offset
 }

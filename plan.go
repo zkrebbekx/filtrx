@@ -1,7 +1,6 @@
 package filtrx
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -48,7 +47,7 @@ func compileFilter(filter any) (Cond, *sourceSpec, error) {
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		return nil, nil, fmt.Errorf("filtrx: Where requires a struct, got %s", v.Kind())
+		return nil, nil, compileErrorf("filtrx: Where requires a struct, got %s", v.Kind())
 	}
 	p, err := planFor(v.Type())
 	if err != nil {
@@ -84,11 +83,10 @@ type plan struct {
 	source *sourceSpec // FROM/joins from marker fields; nil for single-table
 }
 
-var (
-	planCache  sync.Map // reflect.Type -> planResult
-	predicateT = reflect.TypeOf((*Predicate)(nil)).Elem()
-	setterT    = reflect.TypeOf((*setter)(nil)).Elem()
-)
+// planCache maps a reflect.Type to its planResult. A plan depends only on the
+// type, and types are process-wide, so the cache is too: every Where of a
+// filter type after the first skips the reflection.
+var planCache sync.Map //nolint:gochecknoglobals // See above.
 
 type planResult struct {
 	p   *plan
@@ -118,11 +116,11 @@ func classifyField(f reflect.StructField) fieldRole {
 		return roleGroup
 	}
 	switch {
-	case f.Type.Implements(existsHolderT):
+	case f.Type.Implements(reflect.TypeFor[existsHolder]()):
 		return roleExists
-	case f.Type.Implements(predicateT):
+	case f.Type.Implements(reflect.TypeFor[Predicate]()):
 		return rolePredicate
-	case f.Type.Implements(setterT):
+	case f.Type.Implements(reflect.TypeFor[setter]()):
 		return roleScalar
 	case f.Type.Kind() == reflect.Slice:
 		return roleSlice
@@ -132,9 +130,10 @@ func classifyField(f reflect.StructField) fieldRole {
 }
 
 func planFor(t reflect.Type) (*plan, error) {
-	if r, ok := planCache.Load(t); ok {
-		res := r.(planResult)
-		return res.p, res.err
+	if cached, hit := planCache.Load(t); hit {
+		if res, isPlan := cached.(planResult); isPlan {
+			return res.p, res.err
+		}
 	}
 	p, err := buildPlan(t)
 	planCache.Store(t, planResult{p, err})
@@ -143,127 +142,95 @@ func planFor(t reflect.Type) (*plan, error) {
 
 func buildPlan(t reflect.Type) (*plan, error) {
 	p := &plan{}
-	for i := 0; i < t.NumField(); i++ {
+	for i := range t.NumField() {
 		f := t.Field(i)
-
 		// Source markers (Table/Join) declare the table and joins, not a filter.
-		// Like filter fields they must be exported to be read.
-		if f.IsExported() && (f.Type == tableType || f.Type == joinType) {
-			if p.source == nil {
-				p.source = &sourceSpec{}
-			}
-			if f.Type == tableType {
-				if err := parseTable(f, p.source); err != nil {
-					return nil, err
-				}
-			} else {
-				j, err := parseJoin(f)
-				if err != nil {
-					return nil, err
-				}
-				p.source.joins = append(p.source.joins, j)
-			}
-			continue
-		}
-
-		role := classifyField(f)
-		if role == roleNone {
-			if f.IsExported() && hasFilterTag(f) {
-				return nil, fmt.Errorf("filtrx: field %s has a filtrx tag but type %s is not a supported filter field", f.Name, f.Type)
-			}
-			continue
-		}
-		col := columnName(f)
-		if col == "-" {
-			continue
-		}
-		switch role {
-		case roleGroup:
-			if f.Type.Kind() != reflect.Slice || f.Type.Elem().Kind() != reflect.Struct {
-				return nil, fmt.Errorf("filtrx: field %s has group tag but is not a slice of struct", f.Name)
-			}
-			or, err := groupOr(f.Tag.Get("group"), f.Name)
-			if err != nil {
+		if isSourceMarker(f) {
+			if err := p.addSource(f); err != nil {
 				return nil, err
 			}
-			p.steps = append(p.steps, fieldStep{idx: i, kind: stepGroup, or: or, elemT: f.Type.Elem()})
-		case roleExists:
-			step, err := existsStep(f, i)
-			if err != nil {
-				return nil, err
-			}
+			continue
+		}
+		step, ok, err := planStep(f, i)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			p.steps = append(p.steps, step)
-		case rolePredicate:
-			p.steps = append(p.steps, fieldStep{idx: i, kind: stepPredicate, col: col})
-		case roleScalar:
-			o, err := scalarOp(f)
-			if err != nil {
-				return nil, err
-			}
-			p.steps = append(p.steps, fieldStep{idx: i, kind: stepScalar, col: col, op: o})
-		case roleSlice:
-			o := opIn
-			if w := f.Tag.Get("op"); w != "" {
-				resolved, ok := opWords[w]
-				if !ok || (resolved != opIn && resolved != opNotIn) {
-					return nil, fmt.Errorf("filtrx: field %s slice op %q must be in or nin", f.Name, w)
-				}
-				o = resolved
-			}
-			p.steps = append(p.steps, fieldStep{idx: i, kind: stepSlice, col: col, op: o})
 		}
 	}
 	if p.source != nil && p.source.table == "" {
-		return nil, fmt.Errorf("filtrx: filter declares Join fields but no Table field")
+		return nil, compileErrorf("filtrx: filter declares Join fields but no Table field")
 	}
 	return p, nil
+}
+
+// isSourceMarker reports whether f is a Table or Join marker field. Like
+// filter fields, a marker must be exported to be read.
+func isSourceMarker(f reflect.StructField) bool {
+	return f.IsExported() && (f.Type == reflect.TypeFor[Table]() || f.Type == reflect.TypeFor[Join]())
+}
+
+// addSource records a Table or Join marker field in the plan's source.
+func (p *plan) addSource(f reflect.StructField) error {
+	if p.source == nil {
+		p.source = &sourceSpec{}
+	}
+	if f.Type == reflect.TypeFor[Table]() {
+		return parseTable(f, p.source)
+	}
+	j, err := parseJoin(f)
+	if err != nil {
+		return err
+	}
+	p.source.joins = append(p.source.joins, j)
+	return nil
+}
+
+// planStep compiles the field f at index i to its plan step. ok is false for
+// a field that contributes no step.
+func planStep(f reflect.StructField, i int) (step fieldStep, ok bool, err error) {
+	role := classifyField(f)
+	if role == roleNone {
+		if f.IsExported() && hasFilterTag(f) {
+			return fieldStep{}, false, compileErrorf("filtrx: field %s has a filtrx tag but type %s is not a supported filter field", f.Name, f.Type)
+		}
+		return fieldStep{}, false, nil
+	}
+	col := columnName(f)
+	if col == "-" {
+		return fieldStep{}, false, nil
+	}
+	var o op
+	switch role {
+	case roleNone:
+		// Returned above.
+	case roleGroup:
+		if f.Type.Kind() != reflect.Slice || f.Type.Elem().Kind() != reflect.Struct {
+			return fieldStep{}, false, compileErrorf("filtrx: field %s has group tag but is not a slice of struct", f.Name)
+		}
+		var or bool
+		or, err = groupOr(f.Tag.Get("group"), f.Name)
+		return fieldStep{idx: i, kind: stepGroup, or: or, elemT: f.Type.Elem()}, err == nil, err
+	case roleExists:
+		step, err = existsStep(f, i)
+		return step, err == nil, err
+	case rolePredicate:
+		return fieldStep{idx: i, kind: stepPredicate, col: col}, true, nil
+	case roleScalar:
+		o, err = scalarOp(f)
+		return fieldStep{idx: i, kind: stepScalar, col: col, op: o}, err == nil, err
+	case roleSlice:
+		o, err = sliceOp(f)
+		return fieldStep{idx: i, kind: stepSlice, col: col, op: o}, err == nil, err
+	}
+	return fieldStep{}, false, nil
 }
 
 func (p *plan) build(v reflect.Value) Cond {
 	var conds []Cond
 	for _, s := range p.steps {
-		fv := v.Field(s.idx)
-		switch s.kind {
-		case stepPredicate:
-			conds = append(conds, fv.Interface().(Predicate).Predicates(s.col)...)
-		case stepScalar:
-			if set := fv.Interface().(setter); set.isSet() {
-				conds = append(conds, leaf{s.col, s.op, set.value()})
-			}
-		case stepSlice:
-			if fv.Len() > 0 {
-				conds = append(conds, leaf{s.col, s.op, fv.Interface()})
-			}
-		case stepGroup:
-			sub, err := planFor(s.elemT)
-			if err != nil {
-				continue // validated at plan time for the parent's own fields
-			}
-			var children []Cond
-			for j := 0; j < fv.Len(); j++ {
-				if c := sub.build(fv.Index(j)); c != nil {
-					children = append(children, c)
-				}
-			}
-			if len(children) > 0 {
-				conds = append(conds, group{or: s.or, conds: children})
-			}
-		case stepExists:
-			active, negate := fv.Interface().(existsHolder).existsActive()
-			if !active {
-				continue
-			}
-			sub, err := planFor(s.elemT)
-			if err != nil {
-				continue // validated at plan time
-			}
-			conds = append(conds, exists{
-				negate: negate,
-				src:    s.src,
-				on:     s.on,
-				inner:  sub.build(fv.Field(s.subIdx)),
-			})
-		}
+		conds = append(conds, s.conds(v.Field(s.idx))...)
 	}
 	if len(conds) == 0 {
 		return nil
@@ -272,6 +239,74 @@ func (p *plan) build(v reflect.Value) Cond {
 		return conds[0]
 	}
 	return group{or: false, conds: conds}
+}
+
+// conds returns the conditions that step s contributes for the field value fv.
+func (s fieldStep) conds(fv reflect.Value) []Cond {
+	switch s.kind {
+	case stepPredicate:
+		if pred, ok := reflect.TypeAssert[Predicate](fv); ok {
+			return pred.Predicates(s.col)
+		}
+	case stepScalar:
+		if set, ok := reflect.TypeAssert[setter](fv); ok && set.present() {
+			return []Cond{leaf{s.col, s.op, set.boxed()}}
+		}
+	case stepSlice:
+		if fv.Len() > 0 {
+			return []Cond{leaf{s.col, s.op, fv.Interface()}}
+		}
+	case stepGroup:
+		if c := s.groupCond(fv); c != nil {
+			return []Cond{c}
+		}
+	case stepExists:
+		if c := s.existsCond(fv); c != nil {
+			return []Cond{c}
+		}
+	}
+	return nil
+}
+
+// groupCond joins the conditions of a group field's elements, or returns nil
+// when no element contributes one.
+func (s fieldStep) groupCond(fv reflect.Value) Cond {
+	sub, err := planFor(s.elemT)
+	if err != nil {
+		return nil // validated at plan time for the parent's own fields
+	}
+	var children []Cond
+	for j := range fv.Len() {
+		if c := sub.build(fv.Index(j)); c != nil {
+			children = append(children, c)
+		}
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	return group{or: s.or, conds: children}
+}
+
+// existsCond returns the EXISTS condition of an active Exists field, or nil.
+func (s fieldStep) existsCond(fv reflect.Value) Cond {
+	holder, ok := reflect.TypeAssert[existsHolder](fv)
+	if !ok {
+		return nil
+	}
+	active, negate := holder.existsActive()
+	if !active {
+		return nil
+	}
+	sub, err := planFor(s.elemT)
+	if err != nil {
+		return nil // validated at plan time
+	}
+	return exists{
+		negate: negate,
+		src:    s.src,
+		on:     s.on,
+		inner:  sub.build(fv.Field(s.subIdx)),
+	}
 }
 
 // columnName resolves a field's SQL column from col, then db, then snake_case.
@@ -290,9 +325,22 @@ func scalarOp(f reflect.StructField) (op, error) {
 	if w == "" {
 		return opEq, nil
 	}
-	o, ok := opWords[w]
+	o, ok := opWord(w)
 	if !ok {
-		return "", fmt.Errorf("filtrx: field %s has unknown op %q", f.Name, w)
+		return "", compileErrorf("filtrx: field %s has unknown op %q", f.Name, w)
+	}
+	return o, nil
+}
+
+// sliceOp returns the operator of a slice field: IN by default, or NOT IN.
+func sliceOp(f reflect.StructField) (op, error) {
+	w := f.Tag.Get("op")
+	if w == "" {
+		return opIn, nil
+	}
+	o, ok := opWord(w)
+	if !ok || (o != opIn && o != opNotIn) {
+		return "", compileErrorf("filtrx: field %s slice op %q must be in or nin", f.Name, w)
 	}
 	return o, nil
 }
@@ -304,15 +352,15 @@ func scalarOp(f reflect.StructField) (op, error) {
 func existsStep(f reflect.StructField, idx int) (fieldStep, error) {
 	src := f.Tag.Get("exists")
 	if src == "" {
-		return fieldStep{}, fmt.Errorf("filtrx: Exists field %s needs an exists tag naming the subquery table", f.Name)
+		return fieldStep{}, compileErrorf("filtrx: Exists field %s needs an exists tag naming the subquery table", f.Name)
 	}
 	on := f.Tag.Get("on")
 	if on == "" {
-		return fieldStep{}, fmt.Errorf("filtrx: Exists field %s needs an on tag correlating the subquery", f.Name)
+		return fieldStep{}, compileErrorf("filtrx: Exists field %s needs an on tag correlating the subquery", f.Name)
 	}
 	subField, ok := f.Type.FieldByName("Sub")
 	if !ok || subField.Type.Kind() != reflect.Struct {
-		return fieldStep{}, fmt.Errorf("filtrx: Exists field %s has a non-struct Sub filter", f.Name)
+		return fieldStep{}, compileErrorf("filtrx: Exists field %s has a non-struct Sub filter", f.Name)
 	}
 	if _, err := planFor(subField.Type); err != nil {
 		return fieldStep{}, err
@@ -327,7 +375,7 @@ func groupOr(tag, field string) (bool, error) {
 	case "and":
 		return false, nil
 	default:
-		return false, fmt.Errorf("filtrx: field %s group tag %q must be and or or", field, tag)
+		return false, compileErrorf("filtrx: field %s group tag %q must be and or", field, tag)
 	}
 }
 
@@ -363,4 +411,5 @@ func snake(name string) string {
 }
 
 func isLower(r rune) bool { return r >= 'a' && r <= 'z' }
+
 func isDigit(r rune) bool { return r >= '0' && r <= '9' }

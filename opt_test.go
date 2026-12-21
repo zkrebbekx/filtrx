@@ -9,7 +9,6 @@ import (
 
 func TestOpt(t *testing.T) {
 	Convey("Given an Opt value", t, func() {
-
 		Convey("When created with Some", func() {
 			o := Some(7)
 			Convey("Then it is set and yields its value", func() {
@@ -61,8 +60,9 @@ func TestOpt(t *testing.T) {
 			})
 		})
 		Convey("When marshalling a set and an unset Opt", func() {
-			b, _ := json.Marshal(payload{A: Some(9)})
+			b, err := json.Marshal(payload{A: Some(9)})
 			Convey("Then the set value encodes and the unset becomes null", func() {
+				So(err, ShouldBeNil)
 				So(string(b), ShouldEqual, `{"a":9,"b":null}`)
 			})
 		})

@@ -1,0 +1,27 @@
+id: test-uses-convey
+language: go
+severity: error
+message: Write the test as Given/When/Then Convey blocks.
+note: Every test function holds a goconvey Convey tree. TestMain is exempt.
+files:
+  - "**/*_test.go"
+ignores:
+  # Each integration Test func starts one database and hands it to the shared
+  # suites, which open with Convey(..., t, ...). A top-level Convey cannot
+  # nest inside another, so the Test func itself cannot open one.
+  - "integration/mysql_test.go"
+  - "integration/postgres_test.go"
+  - "integration/sqlite_test.go"
+rule:
+  kind: function_declaration
+  has:
+    field: name
+    regex: ^Test
+  not:
+    any:
+      - has:
+          field: name
+          regex: ^TestMain$
+      - has:
+          stopBy: end
+          pattern: Convey($$$)

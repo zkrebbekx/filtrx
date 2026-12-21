@@ -27,7 +27,9 @@ func TestCursorRoundTrip(t *testing.T) {
 				So(out[2], ShouldEqual, true)
 				So(out[3], ShouldEqual, 3.5)
 				So(out[4], ShouldEqual, uint64(7))
-				So(out[5].(time.Time).Equal(now), ShouldBeTrue)
+				tm, isTime := out[5].(time.Time)
+				So(isTime, ShouldBeTrue)
+				So(tm.Equal(now), ShouldBeTrue)
 				So(out[6], ShouldResemble, []byte("xy"))
 			})
 		})
@@ -76,7 +78,7 @@ func TestKeysetCond(t *testing.T) {
 		vals := []any{"2026-01-01", 5}
 
 		Convey("When a forward keyset predicate is built", func() {
-			sql, args := Build(keysetCond(order, vals, false), Postgres)
+			sql, args := Build(keysetCond(order, vals), Postgres)
 			Convey("Then it is the lexicographic OR-of-AND-prefixes", func() {
 				So(sql, ShouldEqual,
 					`("created_at" > $1 OR ("created_at" = $2 AND "id" > $3))`)
@@ -85,7 +87,7 @@ func TestKeysetCond(t *testing.T) {
 		})
 
 		Convey("When a backward keyset predicate is built", func() {
-			sql, _ := Build(keysetCond(order, vals, true), Postgres)
+			sql, _ := Build(keysetCond((&seekState{before: true}).pagingOrder(order), vals), Postgres)
 			Convey("Then every comparison flips to less-than", func() {
 				So(sql, ShouldEqual,
 					`("created_at" < $1 OR ("created_at" = $2 AND "id" < $3))`)
@@ -96,7 +98,7 @@ func TestKeysetCond(t *testing.T) {
 	Convey("Given a mixed order name ASC, id DESC", t, func() {
 		order := []orderTerm{{col: "name"}, {col: "id", desc: true}}
 		Convey("When a forward predicate is built", func() {
-			sql, _ := Build(keysetCond(order, []any{"a", 5}, false), Postgres)
+			sql, _ := Build(keysetCond(order, []any{"a", 5}), Postgres)
 			Convey("Then the DESC column compares with less-than", func() {
 				So(sql, ShouldEqual, `("name" > $1 OR ("name" = $2 AND "id" < $3))`)
 			})

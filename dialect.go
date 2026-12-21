@@ -39,15 +39,19 @@ type Dialect interface {
 	rankExpr(quotedCol, config, placeholder string) string
 }
 
-// Postgres targets PostgreSQL: numbered $1 placeholders and double-quoted
-// identifiers.
-var Postgres Dialect = postgres{}
+// The built-in dialects are package values: callers pass filtrx.Postgres, so
+// a change to functions would break every caller.
+var (
+	// Postgres targets PostgreSQL: numbered $1 placeholders and double-quoted
+	// identifiers.
+	Postgres Dialect = postgres{} //nolint:gochecknoglobals // See above.
 
-// MySQL targets MySQL and MariaDB: ? placeholders and backtick identifiers.
-var MySQL Dialect = mysql{}
+	// MySQL targets MySQL and MariaDB: ? placeholders and backtick identifiers.
+	MySQL Dialect = mysql{} //nolint:gochecknoglobals // See above.
 
-// SQLite targets SQLite: ? placeholders and double-quoted identifiers.
-var SQLite Dialect = sqlite{}
+	// SQLite targets SQLite: ? placeholders and double-quoted identifiers.
+	SQLite Dialect = sqlite{} //nolint:gochecknoglobals // See above.
+)
 
 type postgres struct{}
 
@@ -102,11 +106,12 @@ func (sqlite) rankExpr(col, _, _ string) string {
 // explicit NULL placement. Dialects with native NULLS FIRST/LAST get the suffix;
 // MySQL emulates it with a leading ISNULL() sort key (ISNULL is 1 for NULL, so
 // "ISNULL(col) DESC" sorts NULLs first, "ISNULL(col)" sorts them last).
-func orderClause(d Dialect, quoted string, desc bool, nulls nullsPos) string {
+func orderClause(d Dialect, quoted string, t orderTerm) string {
 	dir := ""
-	if desc {
+	if t.desc {
 		dir = " DESC"
 	}
+	nulls := t.nulls
 	if nulls == nullsDefault {
 		return quoted + dir
 	}

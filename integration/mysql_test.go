@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"context"
 	"testing"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestMySQL(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	container, err := mysql.Run(ctx, "mysql:8.0",
 		mysql.WithDatabase("filtrx"),

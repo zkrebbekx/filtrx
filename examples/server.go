@@ -13,6 +13,9 @@ import (
 // Server wires HTTP routes to the Store.
 type Server struct{ store *Store }
 
+// keyArticles is the JSON key of an article list.
+const keyArticles = "articles"
+
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	// Reads
@@ -36,7 +39,7 @@ func (s *Server) listArticles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"articles": items, "pageInfo": info})
+	writeJSON(w, http.StatusOK, map[string]any{keyArticles: items, "pageInfo": info})
 }
 
 func (s *Server) articleFeed(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +57,7 @@ func (s *Server) searchArticles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"articles": items})
+	writeJSON(w, http.StatusOK, map[string]any{keyArticles: items})
 }
 
 func (s *Server) articlesByTag(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +70,7 @@ func (s *Server) articlesByTag(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"articles": items})
+	writeJSON(w, http.StatusOK, map[string]any{keyArticles: items})
 }
 
 func (s *Server) byAuthor(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +79,7 @@ func (s *Server) byAuthor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"articles": items})
+	writeJSON(w, http.StatusOK, map[string]any{keyArticles: items})
 }
 
 func (s *Server) publishedAuthors(w http.ResponseWriter, r *http.Request) {
@@ -89,13 +92,13 @@ func (s *Server) publishedAuthors(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) articleStats(w http.ResponseWriter, r *http.Request) {
-	min := 1
+	minCount := 1
 	if v := r.URL.Query().Get("min"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
-			min = n
+			minCount = n
 		}
 	}
-	items, err := s.store.ArticleCountsByAuthor(r.Context(), min)
+	items, err := s.store.ArticleCountsByAuthor(r.Context(), minCount)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -126,7 +129,8 @@ func (s *Server) updateArticle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var set map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&set); err != nil {
+	err = json.NewDecoder(r.Body).Decode(&set)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -158,16 +162,23 @@ func (s *Server) deleteArticle(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "encode response: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	// A write error means the client went away; there is no one to tell.
+	_, _ = w.Write(append(b, '\n'))
 }
 
-// writeErr maps a filtrx compile error (bad request input) to 400 and anything
-// else to 500.
+// writeErr maps bad request input to 400 and anything else to 500. Bad input
+// is a filter that does not compile, a query value that does not bind, or a
+// cursor that does not decode.
 func writeErr(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
-	if errors.Is(err, filtrx.ErrCompile) {
+	if errors.Is(err, filtrx.ErrCompile) || errors.Is(err, filtrx.ErrBind) || errors.Is(err, filtrx.ErrCursor) {
 		status = http.StatusBadRequest
 	}
 	writeJSON(w, status, map[string]any{"error": err.Error()})

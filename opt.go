@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql/driver"
 	"encoding/json"
-	"fmt"
 	"reflect"
 )
 
@@ -43,11 +42,11 @@ func (o Opt[T]) Or(def T) T {
 	return def
 }
 
-// value implements the internal setter interface read by the filter compiler.
-func (o Opt[T]) value() any { return o.val }
+// boxed implements the internal setter interface read by the filter compiler.
+func (o Opt[T]) boxed() any { return o.val }
 
-// isSet implements the internal setter interface read by the filter compiler.
-func (o Opt[T]) isSet() bool { return o.set }
+// present implements the internal setter interface read by the filter compiler.
+func (o Opt[T]) present() bool { return o.set }
 
 // MarshalJSON encodes the contained value, or null when unset.
 func (o Opt[T]) MarshalJSON() ([]byte, error) {
@@ -75,8 +74,8 @@ func (o *Opt[T]) UnmarshalJSON(b []byte) error {
 // setter is the value-access contract the filter compiler uses to read scalar
 // optional fields without reflecting into Opt's unexported fields.
 type setter interface {
-	isSet() bool
-	value() any
+	present() bool
+	boxed() any
 }
 
 // setString parses a query-string value into the contained value and marks the
@@ -99,7 +98,7 @@ func (o *Opt[T]) Scan(src any) error {
 	}
 	v, ok := src.(T)
 	if !ok {
-		return fmt.Errorf("filtrx: cannot scan %T into Opt[%T]", src, o.val)
+		return queryErrorf("filtrx: cannot scan %T into Opt[%T]", src, o.val)
 	}
 	o.val, o.set = v, true
 	return nil
@@ -109,7 +108,7 @@ func (o *Opt[T]) Scan(src any) error {
 // argument; an unset Opt yields SQL NULL.
 func (o Opt[T]) Value() (driver.Value, error) {
 	if !o.set {
-		return nil, nil
+		return nil, nil //nolint:nilnil // driver.Valuer: a nil value with a nil error is SQL NULL.
 	}
 	return o.val, nil
 }

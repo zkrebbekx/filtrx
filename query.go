@@ -16,7 +16,10 @@ const totalColumn = "_filtrx_total"
 
 // defaultMapper mirrors sqlx's default ("db" struct tags) so List scans the same
 // structs sqlx.Select would.
-var defaultMapper = reflectx.NewMapper("db")
+var sharedMapper = reflectx.NewMapper("db") //nolint:gochecknoglobals // It caches field maps per type; one per call would discard the cache.
+
+// defaultMapper returns the shared "db" field mapper.
+func defaultMapper() *reflectx.Mapper { return sharedMapper }
 
 // Query is a fluent description of a SELECT to be listed: its source, columns,
 // filter, ordering and paging. Build one with From and the chaining methods,
@@ -77,9 +80,9 @@ func flipNulls(p nullsPos) nullsPos {
 		return nullsLast
 	case nullsLast:
 		return nullsFirst
-	default:
-		return nullsDefault
+	case nullsDefault:
 	}
+	return nullsDefault
 }
 
 // From starts a query against the given table or view.
@@ -160,7 +163,7 @@ func (q *Query) OrderByDesc(col string) *Query {
 // predicate must know whether NULLs sort first or last, which the database's
 // default placement (and its variation across dialects) does not pin down.
 // first true places NULLs before non-NULLs, false places them after.
-func (q *Query) OrderByNulls(col string, desc, first bool) *Query {
+func (q *Query) OrderByNulls(col string, desc, first bool) *Query { //nolint:revive // flag-parameter: the exported signature is the API.
 	pos := nullsLast
 	if first {
 		pos = nullsFirst
@@ -195,7 +198,7 @@ func (q *Query) Sort(spec string, allowed map[string]string) *Query {
 	if spec == "" {
 		return q
 	}
-	for _, key := range strings.Split(spec, ",") {
+	for key := range strings.SplitSeq(spec, ",") {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
@@ -273,33 +276,6 @@ func (q *Query) OnlyDeleted() *Query {
 	return q
 }
 
-// hasRelevanceOrder reports whether any order term sorts by full-text relevance.
-func (q *Query) hasRelevanceOrder() bool {
-	for _, o := range q.order {
-		if o.rank != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// effectiveCond is the query's filter combined with its soft-delete scope. Every
-// build path (List, Count, Seek, Delete, Update) uses it instead of q.cond, so
-// the scope applies uniformly.
-func (q *Query) effectiveCond() Cond {
-	if q.softDeleteCol == "" || q.softScope == scopeWithDeleted {
-		return q.cond
-	}
-	scope := IsNull(q.softDeleteCol)
-	if q.softScope == scopeOnlyDeleted {
-		scope = IsNotNull(q.softDeleteCol)
-	}
-	if q.cond == nil {
-		return scope
-	}
-	return And(q.cond, scope)
-}
-
 // List runs the query and pagination as one operation, scanning rows into dest
 // and returning a PageInfo. When the request asks for a total (IncludeTotal, or
 // any Last request) it is obtained from COUNT(*) OVER() in the same statement —
@@ -308,15 +284,11 @@ func (q *Query) effectiveCond() Cond {
 // T must be a struct mappable by sqlx ("db" tags). db is any sqlx querier:
 // *sqlx.DB, *sqlx.Tx, or *sqlx.Conn.
 func List[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, dest *[]T) (PageInfo, error) {
-	if q.err != nil {
-		return PageInfo{}, fmt.Errorf("%w: %w", ErrCompile, q.err)
+	if err := q.checkList(); err != nil {
+		return PageInfo{}, err
 	}
-
 	if q.seek != nil {
 		return listKeyset(ctx, db, q, dest)
-	}
-	if q.hasRelevanceOrder() && !q.dialect.supportsRelevance() {
-		return PageInfo{}, fmt.Errorf("%w: this dialect does not support relevance ordering", ErrCompile)
 	}
 
 	where, whereArgs := Build(q.effectiveCond(), q.dialect)
@@ -351,7 +323,7 @@ func List[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, dest *[]
 	info.Offset = offset
 
 	wantWindow := q.paging.IncludeTotal && !preCounted
-	rowsScanned, windowTotal, err := selectRows(ctx, db, q, where, whereArgs, limit, offset, wantWindow, dest)
+	sel, err := selectRows(ctx, db, q, where, whereArgs, selectPage{limit: limit, offset: offset, window: wantWindow}, dest)
 	if err != nil {
 		return PageInfo{}, err
 	}
@@ -359,24 +331,27 @@ func List[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, dest *[]
 	// A bounded query fetches limit+1 rows; the extra one reveals that more
 	// records lie past the window. An unbounded query (limit <= 0) returns
 	// everything, so it is never truncated.
-	if limit > 0 && rowsScanned > limit {
+	if limit > 0 && sel.scanned > limit {
 		info.Truncated = true
 		*dest = (*dest)[:limit]
 	}
 
-	switch {
-	case preCounted:
-		// Total already set.
-	case q.paging.IncludeTotal && rowsScanned > 0:
-		info.Total = windowTotal
-	case q.paging.IncludeTotal: // empty page: the window produced no row
-		n, cerr := count(ctx, db, q, where, whereArgs)
-		if cerr != nil {
-			return PageInfo{}, cerr
+	if !preCounted && q.paging.IncludeTotal {
+		info.Total, err = pageTotal(ctx, db, q, where, whereArgs, sel)
+		if err != nil {
+			return PageInfo{}, err
 		}
-		info.Total = n
 	}
 	return info, nil
+}
+
+// pageTotal returns the total of a page that asked for one: the window total,
+// or a COUNT when the page is empty and the window produced no row.
+func pageTotal(ctx context.Context, db sqlx.QueryerContext, q *Query, where string, whereArgs []any, sel selected) (int, error) {
+	if sel.scanned > 0 {
+		return sel.total, nil
+	}
+	return count(ctx, db, q, where, whereArgs)
 }
 
 // Count returns the number of rows matching the query's filter, ignoring its
@@ -388,6 +363,33 @@ func (q *Query) Count(ctx context.Context, db sqlx.QueryerContext) (int, error) 
 	}
 	where, args := Build(q.effectiveCond(), q.dialect)
 	return count(ctx, db, q, where, args)
+}
+
+// hasRelevanceOrder reports whether any order term sorts by full-text relevance.
+func (q *Query) hasRelevanceOrder() bool {
+	for _, o := range q.order {
+		if o.rank != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// effectiveCond is the query's filter combined with its soft-delete scope. Every
+// build path (List, Count, Seek, Delete, Update) uses it instead of q.cond, so
+// the scope applies uniformly.
+func (q *Query) effectiveCond() Cond {
+	if q.softDeleteCol == "" || q.softScope == scopeWithDeleted {
+		return q.cond
+	}
+	scope := IsNull(q.softDeleteCol)
+	if q.softScope == scopeOnlyDeleted {
+		scope = IsNotNull(q.softDeleteCol)
+	}
+	if q.cond == nil {
+		return scope
+	}
+	return And(q.cond, scope)
 }
 
 // fromClause renders the FROM target: the table (with optional alias) plus any
@@ -429,25 +431,37 @@ func count(ctx context.Context, db sqlx.QueryerContext, q *Query, where string, 
 	return n, nil
 }
 
+// selectPage is the window of a SELECT: its limit and offset, and whether it
+// also selects the COUNT(*) OVER() total.
+type selectPage struct {
+	limit, offset int
+	window        bool
+}
+
+// selected is the outcome of selectRows: the number of rows scanned (before
+// any truncation) and the window total.
+type selected struct {
+	scanned, total int
+}
+
 // selectRows builds and runs the windowed (or plain) SELECT, scanning each row
-// into a T while recovering the window total column when present. It returns the
-// number of rows scanned (before any truncation) and the total.
-func selectRows[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, where string, whereArgs []any, limit, offset int, window bool, dest *[]T) (int, int, error) {
-	query, args := q.buildSelect(where, whereArgs, limit, offset, window)
+// into a T while recovering the window total column when present.
+func selectRows[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, where string, whereArgs []any, page selectPage, dest *[]T) (selected, error) {
+	query, args := q.buildSelect(where, whereArgs, page)
 
 	rows, err := db.QueryxContext(ctx, query, args...)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: %w", ErrQuery, err)
+		return selected{}, fmt.Errorf("%w: %w", ErrQuery, err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: columns: %w", ErrQuery, err)
+		return selected{}, fmt.Errorf("%w: columns: %w", ErrQuery, err)
 	}
 
 	var zero T
-	traversals := defaultMapper.TraversalsByName(reflect.TypeOf(zero), cols)
+	traversals := defaultMapper().TraversalsByName(reflect.TypeOf(zero), cols)
 
 	var (
 		scanned int
@@ -477,16 +491,18 @@ func selectRows[T any](ctx context.Context, db sqlx.QueryerContext, q *Query, wh
 				holders[i] = reflectx.FieldByIndexes(rv, tr).Addr().Interface()
 			}
 		}
-		if err := rows.Scan(holders...); err != nil {
-			return 0, 0, fmt.Errorf("%w: scan: %w", ErrQuery, err)
+		err = rows.Scan(holders...)
+		if err != nil {
+			return selected{}, fmt.Errorf("%w: scan: %w", ErrQuery, err)
 		}
 		*dest = append(*dest, row)
 		scanned++
 	}
-	if err := rows.Err(); err != nil {
-		return 0, 0, fmt.Errorf("%w: %w", ErrQuery, err)
+	err = rows.Err()
+	if err != nil {
+		return selected{}, fmt.Errorf("%w: %w", ErrQuery, err)
 	}
-	return scanned, sink, nil
+	return selected{scanned: scanned, total: sink}, nil
 }
 
 // writeProjection writes the SELECT column list: the explicit columns, or the
@@ -567,16 +583,17 @@ func (q *Query) writeOrder(sb *strings.Builder, order []orderTerm, startN int) [
 			args = append(args, o.rank.query)
 			continue
 		}
-		sb.WriteString(orderClause(q.dialect, q.dialect.quoteIdent(o.col), o.desc, o.nulls))
+		sb.WriteString(orderClause(q.dialect, q.dialect.quoteIdent(o.col), o))
 	}
 	return args
 }
 
-func (q *Query) buildSelect(where string, whereArgs []any, limit, offset int, window bool) (string, []any) {
+func (q *Query) buildSelect(where string, whereArgs []any, page selectPage) (query string, args []any) {
+	limit, offset := page.limit, page.offset
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	q.writeProjection(&sb)
-	if window {
+	if page.window {
 		sb.WriteString(", COUNT(*) OVER() AS ")
 		sb.WriteString(totalColumn)
 	}
@@ -586,7 +603,7 @@ func (q *Query) buildSelect(where string, whereArgs []any, limit, offset int, wi
 		sb.WriteString(" WHERE ")
 		sb.WriteString(where)
 	}
-	args := q.writeGroupHaving(&sb, whereArgs)
+	args = q.writeGroupHaving(&sb, whereArgs)
 	args = append(args, q.writeOrder(&sb, q.order, len(args))...)
 	n := len(args)
 	switch {
@@ -610,4 +627,17 @@ func (q *Query) buildSelect(where string, whereArgs []any, limit, offset int, wi
 	}
 	// limit <= 0 and offset == 0: no LIMIT/OFFSET clause — return everything.
 	return sb.String(), args
+}
+
+// checkList returns the error that stops List before it queries: a build
+// error, or a relevance order the dialect cannot express. Keyset paging rejects
+// relevance ordering itself.
+func (q *Query) checkList() error {
+	if q.err != nil {
+		return fmt.Errorf("%w: %w", ErrCompile, q.err)
+	}
+	if q.seek == nil && q.hasRelevanceOrder() && !q.dialect.supportsRelevance() {
+		return fmt.Errorf("%w: this dialect does not support relevance ordering", ErrCompile)
+	}
+	return nil
 }

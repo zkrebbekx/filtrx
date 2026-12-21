@@ -18,7 +18,6 @@ type bindFilter struct {
 
 func TestBind(t *testing.T) {
 	Convey("Given a query string and a filter struct", t, func() {
-
 		Convey("When a bare parameter maps to a holder's equality", func() {
 			var f bindFilter
 			err := Bind(url.Values{"status": {"active"}}, &f)
@@ -142,7 +141,6 @@ func TestBind(t *testing.T) {
 
 func TestBindPage(t *testing.T) {
 	Convey("Given pagination parameters in a query string", t, func() {
-
 		Convey("When first and total are set", func() {
 			p, err := BindPage(url.Values{"first": {"20"}, "total": {"true"}})
 			Convey("Then they populate the paging params", func() {

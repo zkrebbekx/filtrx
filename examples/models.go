@@ -30,9 +30,11 @@ type Article struct {
 	CreatedAt time.Time      `db:"created_at" json:"createdAt"`
 }
 
-// articleCols is the explicit projection for Article: it omits the generated
+// articleCols returns the explicit projection for Article: it omits the generated
 // search_vec (a tsvector, not a scannable Go value) and deleted_at.
-var articleCols = []string{"id", "author_id", "title", "body", "status", "tags", "views", "created_at"}
+func articleCols() []string {
+	return []string{"id", "author_id", colTitle, "body", "status", "tags", colViews, "created_at"}
+}
 
 // AuthorArticleCount is the scan target for the grouped aggregate.
 type AuthorArticleCount struct {
